@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>TonyStudio RFP Intelligence Framework™ V3.3</title>
+    <title>TonyStudio RFP Intelligence Framework™ V3.4</title>
 
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -33,7 +33,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
 
     <!-- =====================================================================
-         核心稽核模組 1：跨案通用 Excel 標單(BOQ)與清單解析器 (RFPEvidenceAudit)
+         核心稽核模組 1：跨案通用 Excel 標單(BOQ)與清單解析器 (RFPEvidenceAudit V3.4)
+         修復 FN01 (精準分類尺寸空白並輸出完整清單) 與 FN08 (欄名與儲存格原值分離)
          ===================================================================== -->
     <script>(function(root){
         'use strict';
@@ -103,7 +104,7 @@
             const scanLimit = Math.min(rows.length, 20);
             let bestIdx = 0;
             let bestScore = -1;
-            const headerKeywords = /項次|項目|品名|名稱|規格|尺寸|單位|數量|單價|複價|總價|備註|分類|年份|年代|形式|型式|型號|廠牌/;
+            const headerKeywords = /項次|項目|品名|名稱|展件|規格|尺寸|單位|數量|單價|複價|總價|備註|分類|年份|年代|形式|型式|型號|廠牌/;
             for (let r = 0; r < scanLimit; r++) {
                 const row = rows[r] || [];
                 const nonEmpty = row.map(v => String(v ?? '').trim()).filter(Boolean);
@@ -116,6 +117,19 @@
                 }
             }
             return bestIdx;
+        }
+
+        // FN01 關鍵分類器：嚴格先排除「無實品／待定」，再區分實體／復刻／混合／影像媒體
+        function classifyItemType(typeText) {
+            const t = String(typeText || '').trim();
+            if (!t) return 'unspecified';
+            if (/無圖無實品|無實品|待定|未定|確認中/.test(t)) return 'pending';
+            const isPhysical = /實體|實品|復刻|複刻|模型|硬體|設備|文物|樣品|展件|展品|基站|晶片|電腦|工作站/.test(t);
+            const isMedia = /照片|圖片|圖像|影片|影音|電子|數位|圖文|文獻|刊物|書面|海報/.test(t);
+            if (isPhysical && isMedia) return 'mixed';
+            if (isPhysical) return 'physical_or_replica';
+            if (isMedia) return 'media_only';
+            return 'other';
         }
 
         function extract(wb, meta) {
@@ -134,7 +148,17 @@
             const sheetRowCounts = [];
             const specColMap = new Map();
             let totalValidRows = 0;
-            let missingSpecCount = 0;
+
+            // FN01 精確分口徑統計
+            const blankSpecStats = {
+                total: [],
+                physical_or_replica: [],
+                mixed: [],
+                pending: [],
+                media_only: [],
+                other: []
+            };
+            const headerAnomalies = [];
 
             const wbSheetMeta = wb.Workbook?.Sheets || [];
             const hiddenSheets = [];
@@ -144,7 +168,8 @@
                 }
             });
 
-            for (const s of wb.SheetNames) {
+            for (let sIdx = 0; sIdx < wb.SheetNames.length; sIdx++) {
+                const s = wb.SheetNames[sIdx];
                 const ws = wb.Sheets[s];
                 if (!ws) continue;
 
@@ -166,16 +191,29 @@
                         listFindings.push({
                             evidence_id: `${meta.sha256}:${s}!HiddenRows`,
                             original_formula: null,
-                            reason: `[隱藏列警示] 工作表「${s}」含有 ${hiddenRowNums.length} 列隱藏列（如第 ${hiddenRowNums.slice(0, 8).join('、')} 列），請於 Excel 展開確認是否藏有備註或單價。`,
+                            reason: `[隱藏列警示] 工作表「${s}」含有 ${hiddenRowNums.length} 列隱藏列（如第 ${hiddenRowNums.slice(0, 8).join('、')} 列），請於 Excel 展開確認。`,
                             status: 'HIDDEN_DATA'
                         });
                     }
 
                     const rows = expandMergedMatrix(ws);
                     const headerRowIdx = detectHeaderRow(rows);
-                    const headers = (rows[headerRowIdx] || []).map((h, idx) => String(h || '').trim() || `欄${XLSX.utils.encode_col(idx)}`);
+                    const headerRowNum = headerRowIdx + 1;
+                    const rawHeaders = rows[headerRowIdx] || [];
+                    const headers = rawHeaders.map((h, idx) => String(h || '').trim() || `欄${XLSX.utils.encode_col(idx)}`);
+
+                    // FN08：獨立檢查標題列本身是否混入非欄位名之長文字或備註（如主任任期等）
+                    rawHeaders.forEach((h, idx) => {
+                        const hStr = String(h || '').trim();
+                        if (hStr.length > 24 || /20\d{2}\s*[-~]\s*20\d{2}|主任|備註：/.test(hStr)) {
+                            const colL = XLSX.utils.encode_col(idx);
+                            headerAnomalies.push(`[${s}!${colL}${headerRowNum}] 標題列疑似混入非欄名文字：「${hStr}」（屬標題儲存格，非資料列原值）`);
+                        }
+                    });
+
+                    const nameIdx = headers.findIndex(h => /展件|品名|項目名稱|名稱|項目/.test(h));
                     const specIdx = headers.findIndex(h => /尺寸|大小|規格|型號/.test(h));
-                    const typeIdx = headers.findIndex(h => /形式|類型|分類|品項/.test(h));
+                    const typeIdx = headers.findIndex(h => /形式|類型|分類|品項|呈現/.test(h));
 
                     if (specIdx !== -1) {
                         const colLetter = XLSX.utils.encode_col(specIdx);
@@ -189,14 +227,25 @@
                         const nonEmpty = row.map((v, idx) => [idx, String(v ?? '').trim()]).filter(([, v]) => v !== '');
                         if (!nonEmpty.length) continue;
 
+                        // 若存在明確名稱欄，以名稱欄非空作為有效資料列口徑；否則任一欄非空即計入
+                        const itemName = nameIdx !== -1 ? String(row[nameIdx] || '').trim() : nonEmpty[0][1];
+                        if (nameIdx !== -1 && !itemName) continue;
+
                         validRowCount++;
                         totalValidRows++;
                         const rowNum = r + 1;
-                        const rowSummary = nonEmpty.map(([idx, v]) => `${headers[idx] || XLSX.utils.encode_col(idx)}:${v}`).join(' | ');
                         const rowEvidenceId = `${meta.sha256}:${s}!Row${rowNum}`;
+
+                        // FN08：清楚標示「欄名(儲存格座標)=原值」，避免 AI 把標題當作儲存格值
+                        const structuredCols = nonEmpty.map(([idx, v]) => {
+                            const colL = XLSX.utils.encode_col(idx);
+                            return { col_letter: colL, header: headers[idx], cell_address: `${colL}${rowNum}`, raw_value: v };
+                        });
+                        const rowSummary = structuredCols.map(c => `${c.header}[${c.cell_address}]=${c.raw_value}`).join(' | ');
 
                         cells.push({
                             evidence_id: rowEvidenceId,
+                            sheet_index: sIdx + 1,
                             sheet_name: s,
                             row_number: rowNum,
                             cell_address: `Row${rowNum}`,
@@ -204,29 +253,38 @@
                             original_formula: null,
                             cached_value: null,
                             raw_value: rowSummary,
+                            columns: structuredCols,
                             data_status: 'ROW_SUMMARY'
                         });
 
+                        // FN01：嚴格分類統計空白尺寸／規格
                         if (specIdx !== -1) {
                             const specVal = String(row[specIdx] || '').trim();
-                            const typeVal = typeIdx !== -1 ? String(row[typeIdx] || '').trim() : '';
-                            if (!specVal && (!typeIdx || typeIdx === -1 || /實體|硬體|設備|文物|復刻|工程/.test(typeVal))) {
-                                missingSpecCount++;
+                            const specColL = XLSX.utils.encode_col(specIdx);
+                            const nameColL = nameIdx !== -1 ? XLSX.utils.encode_col(nameIdx) : 'A';
+                            if (!specVal) {
+                                const typeVal = typeIdx !== -1 ? String(row[typeIdx] || '').trim() : '';
+                                const cat = classifyItemType(typeVal);
+                                const entry = `${s}!${nameColL}${rowNum}/${specColL}${rowNum}(${itemName}${typeVal ? '｜' + typeVal : ''})`;
+                                blankSpecStats.total.push(entry);
+                                if (blankSpecStats[cat]) blankSpecStats[cat].push(entry);
+                                else blankSpecStats.other.push(entry);
                             }
                         }
 
-                        for (const [idx, val] of nonEmpty) {
-                            if (/cmcm|mmcm|m2m2|\bo\.\d/i.test(val)) {
+                        // FN07 & FN08：保留原始符號（*、~、o.1）並回報精確儲存格座標
+                        for (const c of structuredCols) {
+                            if (/cmcm|mmcm|m2m2|\bo\.\d/i.test(c.raw_value)) {
                                 listFindings.push({
                                     evidence_id: rowEvidenceId,
                                     original_formula: null,
-                                    reason: `[${s} 第 ${rowNum} 列 ${headers[idx]}] 數值／單位疑有誤植：「${val}」，須向業主確認實際規格。`,
+                                    reason: `[${s}!${c.cell_address}｜欄名:${c.header}] 數值／單位疑有誤植，原值為「${c.raw_value}」，須向業主確認。`,
                                     status: 'DATA_ANOMALY'
                                 });
                             }
                         }
                     }
-                    sheetRowCounts.push(`${s}(${validRowCount}列)`);
+                    sheetRowCounts.push(`${s}(${validRowCount}筆)`);
                 }
             }
 
@@ -234,6 +292,15 @@
                 for (const [s, a] of SAMSUNG_CASES) addCell(s, a);
             } else {
                 const summaryId = cells[0]?.evidence_id || `${meta.sha256}:SUMMARY`;
+
+                if (headerAnomalies.length) {
+                    listFindings.unshift({
+                        evidence_id: summaryId,
+                        original_formula: null,
+                        reason: `[標題列異常（非資料列原值）] ${headerAnomalies.join('；')}`,
+                        status: 'HEADER_ANOMALY'
+                    });
+                }
                 if (hiddenSheets.length) {
                     listFindings.unshift({
                         evidence_id: summaryId,
@@ -242,11 +309,23 @@
                         status: 'HIDDEN_DATA'
                     });
                 }
-                if (missingSpecCount > 0) {
+                if (blankSpecStats.total.length > 0) {
+                    const physList = blankSpecStats.physical_or_replica;
+                    const mixedList = blankSpecStats.mixed;
+                    const pendList = blankSpecStats.pending;
+                    const mediaList = blankSpecStats.media_only;
+                    const detailParts = [
+                        `全資料尺寸／規格欄空白共 ${blankSpecStats.total.length} 筆`,
+                        `其中明確實體／復刻缺漏 ${physList.length} 筆${physList.length ? '（' + physList.join('、') + '）' : ''}`,
+                        mixedList.length ? `混合型缺漏 ${mixedList.length} 筆（${mixedList.join('、')}）` : '',
+                        pendList.length ? `待定／無實品另列 ${pendList.length} 筆（${pendList.join('、')}，不可歸入實體缺漏）` : '',
+                        mediaList.length ? `純照片／影片／文獻空白 ${mediaList.length} 筆（未必構成缺件）` : ''
+                    ].filter(Boolean).join('；');
+
                     listFindings.unshift({
                         evidence_id: summaryId,
                         original_formula: null,
-                        reason: `規格／尺寸缺漏提醒：偵測到 ${missingSpecCount} 筆項目缺少規格或尺寸資料，建議建立逐件確認表向業主澄清。`,
+                        reason: `[尺寸／規格空白精準分類統計] ${detailParts}。`,
                         status: 'MISSING_SPEC'
                     });
                 }
@@ -255,7 +334,7 @@
                     listFindings.unshift({
                         evidence_id: summaryId,
                         original_formula: null,
-                        reason: `跨工作表欄位偏移：規格／尺寸欄位於不同欄位（${desc}），統計時不可直接套用單一欄號。`,
+                        reason: `[跨工作表欄位偏移] 規格／尺寸欄位於不同欄位（${desc}），統計時須依各表欄名對應。`,
                         status: 'SCHEMA_MISMATCH'
                     });
                 }
@@ -263,7 +342,7 @@
                     listFindings.unshift({
                         evidence_id: summaryId,
                         original_formula: null,
-                        reason: `Excel 盤點：共 ${wb.SheetNames.length} 張工作表、合計 ${totalValidRows} 筆有效資料列（${sheetRowCounts.join('、')}），已自動展開合併儲存格。`,
+                        reason: `[Excel 盤點口徑] 共 ${wb.SheetNames.length} 張工作表、合計 ${totalValidRows} 筆有效名稱列（${sheetRowCounts.join('、')}），已展開合併儲存格。`,
                         status: 'INVENTORY_SUMMARY'
                     });
                 }
@@ -305,13 +384,14 @@
 
             return {
                 evidence: {
-                    schema_version: 3,
+                    schema_version: 4,
                     ...meta,
                     worksheet_names: wb.SheetNames,
                     worksheet_count: wb.SheetNames.length,
                     excel_mode: isSamsung ? 'SAMSUNG_FORMULA_BASELINE' : 'UNIVERSAL_BOQ_STRUCTURED',
                     cells,
                     audit_findings: findings,
+                    blank_spec_stats: isSamsung ? null : blankSpecStats,
                     recalculated: false
                 },
                 tests: {
@@ -319,7 +399,7 @@
                     baseline_sha256: BASELINE,
                     validation_scope: isSamsung
                         ? 'Samsung指定版本18筆公式及快取／空白值；不是整份報告正確性驗證'
-                        : '跨案通用 Excel 標單／清單結構化擷取（合併儲存格展開 + 隱藏資料偵測）',
+                        : '跨案通用 Excel 標單／清單結構化擷取（合併儲存格、隱藏資料、欄名分離與實體空白分類）',
                     version_match: isSamsung,
                     validation_passed: pass,
                     validation_status: isSamsung ? (pass ? 'SUCCESS' : 'TESTS_FAILED') : 'NOT_APPLICABLE',
@@ -329,14 +409,16 @@
             };
         }
 
-        const api = { extract, readCell, BASELINE };
+        const api = { extract, readCell, classifyItemType, BASELINE };
         if (typeof module !== 'undefined' && module.exports) module.exports = api;
         root.RFPEvidenceAudit = api;
     })(typeof window !== 'undefined' ? window : globalThis);
     </script>
 
     <!-- =====================================================================
-         核心稽核模組 2：100% 跨案通用動態驗證引擎 (RFPReportValidator V3.2)
+         核心稽核模組 2：100% 跨案通用動態驗證引擎 (RFPReportValidator V3.4)
+         全面修復 FP01–FP06 (否定句/警告句感知與同義正規化)
+         並補齊 FN02, FN03, FN05, FN14 實質防線
          ===================================================================== -->
     <script>(function(root){
         'use strict';
@@ -361,8 +443,10 @@
             return total + curr;
         }
 
+        // FP06 修復：中文數字、百分比序列、日期、金額與同義語序正規化
         function normalizeClaimValue(val) {
-            const str = String(val ?? '').trim();
+            let str = String(val ?? '').trim();
+            // 1. 日期優先正規化
             const rocMatch = str.match(/(?:民國)?\s*(1\d{2})\s*[年\/.-]\s*(\d{1,2})\s*[月\/.-]\s*(\d{1,2})\s*日?/);
             if (rocMatch) {
                 return `${parseInt(rocMatch[1], 10) + 1911}-${String(parseInt(rocMatch[2], 10)).padStart(2, '0')}-${String(parseInt(rocMatch[3], 10)).padStart(2, '0')}`;
@@ -371,19 +455,56 @@
             if (westMatch) {
                 return `${westMatch[1]}-${String(parseInt(westMatch[2], 10)).padStart(2, '0')}-${String(parseInt(westMatch[3], 10)).padStart(2, '0')}`;
             }
+            // 2. 百分比串列正規化（例如 40% / 40% / 20% 與 分期支付40%、40%、20% 視為同義）
+            const pctMatches = str.match(/\d+(?:\.\d+)?\s*%/g);
+            if (pctMatches && pctMatches.length >= 2) {
+                const pctKey = pctMatches.map(p => p.replace(/\s+/g, '')).join('/');
+                const hasMonthly = /每月定期付款/.test(str) ? '|monthly' : '';
+                return `PCT:${pctKey}${hasMonthly}`;
+            }
+            // 3. 金額正規化
             const wanMatch = str.match(/(\d+(?:\.\d+)?)\s*萬\s*元?/);
             if (wanMatch && !/[年月日%]/.test(str)) return String(Math.round(parseFloat(wanMatch[1]) * 10000));
             const zhWanMatch = str.match(/([零〇一壹二貳兩三參四肆五伍六陸七柒八捌九玖十拾百佰千仟]+)\s*萬\s*元?/);
             if (zhWanMatch && !/[年月日%]/.test(str)) return String(chineseNumberToInt(zhWanMatch[1]) * 10000);
             const numMoneyMatch = str.match(/(?:新台幣|NT\$|NTD)?\s*([\d,]{4,})\s*元/);
             if (numMoneyMatch) return numMoneyMatch[1].replace(/,/g, '');
-            return str.replace(/\s+/g, '');
+
+            // 4. 通用中文數字替換（例如 七日內 ↔ 7日內、順延一日 ↔ 順延1日）與標點／語序正規化
+            str = str.replace(/([一二兩三四五六七八九十壹貳參肆伍陸柒捌玖拾]+)(?=[日天月年個件份式人分秒])/g, m => String(chineseNumberToInt(m)));
+            str = str.replace(/[\s()（）「」『』、，,。：:;；\/\-–~]/g, '');
+            str = str.replace(/完成訂約|訂約事宜|進行訂約/g, '訂約').replace(/分期支付|方式支付/g, '支付');
+            return str;
         }
 
         function escapeRegExp(s) {
             return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         }
 
+        // FP01–FP05 核心防誤報工具：逐句檢查，若命中詞彙位於「否定／禁止／錯誤示例」語境內，則不觸發誤報
+        const NEGATION_PREFIX_RX = /(?:不可|不得|切勿|請勿|勿|並非|非屬|不是|絕不|嚴禁|避免|防止|禁止|無須|無必然|無法保證|不保證|不應|不代表|不等於|非為|而非|不要|誤寫為?|寫反為?|放寬為?|改成|改寫為?|混同為?|當成)[^。！？\n；]{0,24}$/;
+        const NEGATION_SUFFIX_RX = /^[^。！？\n；]{0,12}(?:屬誤寫|為誤寫|係錯誤|是錯的|非本案|不正確|不可用|非矛盾|無矛盾|並非衝突)/;
+
+        function findAffirmativeMatch(text, regex) {
+            const clauses = String(text || '').split(/[。！？\n；]/);
+            for (const rawClause of clauses) {
+                const clause = rawClause.trim();
+                if (!clause) continue;
+                const m = clause.match(regex);
+                if (!m) continue;
+                const idx = m.index || 0;
+                const before = clause.slice(Math.max(0, idx - 32), idx);
+                const after = clause.slice(idx + m[0].length, idx + m[0].length + 20);
+                if (NEGATION_PREFIX_RX.test(before) || NEGATION_SUFFIX_RX.test(after)) {
+                    continue; // 屬於警告、禁止或正確辨析，跳過不誤報
+                }
+                const snippet = clause.length > 60 ? clause.slice(Math.max(0, idx - 15), idx + m[0].length + 25) : clause;
+                return { match: m[0], snippet };
+            }
+            return null;
+        }
+
+        // FN14 修復：嚴格區分「嚴格比較子 (>/<)」與「含等於比較子 (>=/<=)」
         function extractStrictSpecs(sourceText) {
             const specs = [];
             const seen = new Set();
@@ -392,10 +513,11 @@
             while ((m = regex.exec(sourceText)) !== null) {
                 const op = m[1].trim();
                 const target = m[2].trim().replace(/\s+/g, ' ');
+                const isStrict = /^(?:大於|超過|高於|小於|低於|>|<)$/.test(op);
                 const key = `${op}|${target.toLowerCase()}`;
                 if (!seen.has(key)) {
                     seen.add(key);
-                    specs.push({ op, target });
+                    specs.push({ op, target, isStrict });
                 }
             }
             return specs.slice(0, 50);
@@ -482,79 +604,132 @@
 
                 const text = [s.heading, s.content, s.conditions, JSON.stringify(s.table || [])].join('\n');
 
+                // 1. 動態連字號掉字檢查
                 for (const hr of hyphenRanges) {
-                    const gluedRx = new RegExp(`(?<!\\d)${hr.glued}\\s*${escapeRegExp(hr.unit)}`);
-                    if (gluedRx.test(text)) {
-                        issues.push(`[P0] ${secLabel}：疑為連字號掉字誤植（原文為「${hr.orig}」，報告出現「${hr.glued}${hr.unit}」）`);
+                    const hit = findAffirmativeMatch(text, new RegExp(`(?<!\\d)${hr.glued}\\s*${escapeRegExp(hr.unit)}`));
+                    if (hit) {
+                        issues.push(`[P0] ${secLabel}：疑為連字號掉字誤植（原文「${hr.orig}」，命中「${hit.snippet}」）`);
                     }
                 }
 
+                // 2. 動態比較子防降階檢查（區分嚴格大於/小於與含等於 >=/<=）
                 if (!s.is_assumption && strictSpecs.length) {
                     for (const sp of strictSpecs) {
                         const targetEsc = escapeRegExp(sp.target).replace(/\\\s+/g, '\\s*');
                         if (new RegExp(targetEsc, 'i').test(text)) {
-                            const withOpRx = new RegExp(`(?:大於|超過|高於|至少|不低於|小於|低於|不得超過|以上|以下|>=|<=|>|<|≥|≤)\\s*${targetEsc}|${targetEsc}\\s*(?:以上|以下|起)`, 'i');
+                            const withOpRx = sp.isStrict
+                                ? new RegExp(`(?:大於|超過|高於|小於|低於|>|<)\\s*${targetEsc}`, 'i')
+                                : new RegExp(`(?:大於|超過|高於|至少|不低於|小於|低於|不得超過|以上|以下|>=|<=|>|<|≥|≤)\\s*${targetEsc}|${targetEsc}\\s*(?:以上|以下|起)`, 'i');
                             if (!withOpRx.test(text)) {
-                                issues.push(`[P1] ${secLabel}：規格條件疑遭降階（原文要求「${sp.op} ${sp.target}」，報告未保留比較條件）`);
+                                issues.push(`[P1] ${secLabel}：規格比較子疑遭遺漏或降階（原文要求「${sp.op} ${sp.target}」）`);
                             }
                         }
                     }
                 }
 
+                // 3. 動態「合計金額」防誤寫為各別金額
                 for (const amt of combinedAmounts) {
                     const amtEsc = escapeRegExp(amt).replace(/萬/g, '\\s*萬\\s*');
-                    if (new RegExp(`(?:每[一]?險種|各別|各自|分別|各)\\s*${amtEsc}`).test(text)) {
-                        issues.push(`[P1] ${secLabel}：金額條件失真（原文為「合計 ${amt}」，報告疑誤寫為各別 ${amt}）`);
+                    const hit = findAffirmativeMatch(text, new RegExp(`(?:每[一]?險種|各別|各自|分別|各)\\s*${amtEsc}`));
+                    if (hit) {
+                        issues.push(`[P1] ${secLabel}：金額條件失真（原文「合計 ${amt}」，命中「${hit.snippet}」）`);
                     }
                 }
 
+                // 4. FN02：主視覺 2 式提案誤擴寫為 2 式實體製作
+                if (/請提供\s*2\s*式/.test(rawSourceText)) {
+                    const hit = findAffirmativeMatch(text, /(?:完成|執行|辦理)?.{0,10}(?:主視覺|入口意象).{0,8}2\s*式(?:實體)?製作/);
+                    if (hit && !/供選|提案|待釐清|擇一/.test(hit.snippet)) {
+                        issues.push(`[P0] ${secLabel}：疑將「2式設計提案供選」擴寫為「2式實體製作」（命中「${hit.snippet}」）`);
+                    }
+                }
+
+                // 5. FN03：將 2 年保固期錯接為 2 年期工程綜合保險
+                if (!/2\s*年(?:期)?(?:營造|安裝|工程)?綜合保險/.test(rawSourceText)) {
+                    const hit = findAffirmativeMatch(text, /(?:2|二|兩)\s*年期?.{0,6}(?:營造|安裝|工程)?綜合保險/);
+                    if (hit && !s.is_assumption) {
+                        issues.push(`[P0] ${secLabel}：疑將保固年期錯接至工程保險年期（命中「${hit.snippet}」；請核對保險期間是否僅至驗收合格）`);
+                    }
+                }
+
+                // 6. FN05：原文為合法使用權／授權，未明文要求「買斷」卻自行強化為買斷
+                if (/合法使用權/.test(rawSourceText) && !/買斷/.test(rawSourceText)) {
+                    const hit = findAffirmativeMatch(text, /(?:無時限|永久)?買斷(?:授權|所有權)?/);
+                    if (hit) {
+                        issues.push(`[P0] ${secLabel}：原文要求合法使用權，未明文要求「買斷」，不可自行強化（命中「${hit.snippet}」）`);
+                    }
+                }
+
+                // 7. 跨案殘留檢查
                 if (!samsung && /SES新莊宏匯|微風南山體驗區|高雄夢時代|MISSING_SHEET|820\s*件維修/.test(text)) {
                     issues.push(`[P0] ${secLabel}：偵測到他案殘留語句，請立即清除跨案污染`);
                 }
-                if (!s.is_assumption && /(?:PM|專案經理|空間設計師|多媒體主管|技術架構師|系統分析師).{0,25}(?:官方硬性|官方強制|強制要求|硬性約束)/.test(text)) {
-                    issues.push(`[P0] ${secLabel}：疑將內部建議職稱誤標為官方強制門檻`);
-                }
-                if (/淨高\s*\d+(?:\.\d+)?\s*(?:公尺|m)/i.test(text) && /地面至樓板/.test(rawSourceText) && !/地面至樓板/.test(text)) {
-                    issues.push(`[P0] ${secLabel}：高度用語失真（原文為「地面至樓板」，不可誤稱為完成面「淨高」）`);
-                }
-                if (/\d+\s*日內\s*或\s*(?:完成)?簽約前/.test(text)) {
-                    issues.push(`[P0] ${secLabel}：保證金繳納期限誤寫為「X日內或簽約前」（契約與須知條件應同時滿足）`);
-                }
-                if (/履約?保證?金.{0,12}(?:移作|移充|轉作|抵充).{0,10}押標金/.test(text)) {
-                    issues.push(`[P0] ${secLabel}：保證金移充方向寫反（應為押標金移充履約保證金）`);
-                }
-                if (/(?:一律|自動)\s*(?:失格|淘汰|無效標)/.test(text) && /得不予接受/.test(rawSourceText)) {
-                    issues.push(`[P1] ${secLabel}：法務用語過度強化（原文為「得不予接受」，不可改寫為一律自動失格）`);
-                }
-                if (/過半數.{0,8}(?:評定|認定)?合格(?:始|才)/.test(text) && /過半數委員決議(?:為)?不合格/.test(rawSourceText)) {
-                    issues.push(`[P1] ${secLabel}：評選不合格規則改寫失真（請還原「未達合格分數且經過半數委員決議不合格」原文）`);
-                }
-                if (/半數以上/.test(text) && /過半數/.test(rawSourceText) && !/半數以上/.test(rawSourceText)) {
-                    issues.push(`[P1] ${secLabel}：比例用語失真（原文為「過半數」，不可改寫為「半數以上」）`);
-                }
-                if (/(?:民國)?\s*1\d{2}\s*年.{0,25}20\d{2}\s*年.{0,18}(?:矛盾|衝突|不一致)|紀年(?:不一致|衝突|矛盾)/.test(text)) {
-                    issues.push(`[P1] ${secLabel}：民國與西元換算一致，請勿誤列為文件矛盾`);
-                }
-                if (/全拿|必拿滿分|必然得分|100%\s*得標|保證滿分|穩拿/.test(text)) {
-                    issues.push(`[P1] ${secLabel}：包含過度承諾用語，請改為客觀之「爭取配分」`);
-                }
-                if (!hasProposalEvidence && !s.is_assumption) {
-                    const entityPat = ourEntity ? `(?:我方|本團隊|${escapeRegExp(ourEntity)})` : `(?:我方|本團隊)`;
-                    const claimRx = new RegExp(`${entityPat}.{0,18}(?:已具備|具備豐富|擁有豐富|完全符合).{0,22}(?:實績|經驗|資格)`);
-                    if (claimRx.test(text) && !/待驗證|待補|缺乏證據|待提交/.test(text)) {
-                        issues.push(`[P1] ${secLabel}：尚未提供我方能力證明檔案，不可先寫成已證明之實績或資格`);
-                    }
-                }
-                if (/保險單正本或繳費證明/.test(rawSourceText) && /保險單正本\s*[及與和]\s*繳費證明/.test(text)) {
-                    issues.push(`[P1] ${secLabel}：保險審查憑證誤寫（「正本或繳費證明」不可改寫為「正本及繳費證明」）`);
-                }
-                if (/非中國品牌.{0,12}(?:即為|等於|意即).{0,10}非中國製造|產地證明(?:即可)?替代品牌/.test(text)) {
-                    issues.push(`[P1] ${secLabel}：品牌／資本來源與產地須各自記錄判讀`);
+
+                // 8. 職稱與強制門檻混淆
+                if (!s.is_assumption) {
+                    const hit = findAffirmativeMatch(text, /(?:PM|專案經理|空間設計師|多媒體主管|技術架構師|系統分析師).{0,20}(?:官方硬性|官方強制|強制要求|硬性約束)/);
+                    if (hit) issues.push(`[P0] ${secLabel}：疑將內部建議職稱誤標為官方強制門檻（命中「${hit.snippet}」）`);
                 }
 
+                // 9. 地面至樓板誤稱淨高
+                if (/地面至樓板/.test(rawSourceText) && !/地面至樓板/.test(text)) {
+                    const hit = findAffirmativeMatch(text, /淨高\s*\d+(?:\.\d+)?\s*(?:公尺|m)/i);
+                    if (hit) issues.push(`[P0] ${secLabel}：高度用語失真（原文「地面至樓板」，命中「${hit.snippet}」）`);
+                }
+
+                // 10. 保證金期限「或」與移充方向（FP01 已修復：否定句不誤報）
+                const hitBondOr = findAffirmativeMatch(text, /\d+\s*日內\s*或\s*(?:完成)?簽約前/);
+                if (hitBondOr) issues.push(`[P0] ${secLabel}：保證金期限誤寫為「或」（命中「${hitBondOr.snippet}」）`);
+
+                const hitBondDir = findAffirmativeMatch(text, /履約?保證?金.{0,10}(?:移作|移充|轉作|抵充).{0,8}押標金/);
+                if (hitBondDir) issues.push(`[P0] ${secLabel}：保證金移充方向寫反（命中「${hitBondDir.snippet}」）`);
+
+                // 11. 得不予接受 → 自動失格（FP02 已修復）
+                if (/得不予接受/.test(rawSourceText)) {
+                    const hit = findAffirmativeMatch(text, /(?:一律|必然|一定)?自動\s*(?:失格|淘汰|無效標)/);
+                    if (hit) issues.push(`[P1] ${secLabel}：法務用語過度強化（原文「得不予接受」，命中「${hit.snippet}」）`);
+                }
+
+                // 12. 評選不合格規則與過半數／半數以上（FP03 已修復）
+                if (/過半數委員決議(?:為)?不合格/.test(rawSourceText)) {
+                    const hit = findAffirmativeMatch(text, /過半數.{0,8}(?:評定|認定)?合格(?:始|才)/);
+                    if (hit) issues.push(`[P1] ${secLabel}：評選不合格規則改寫失真（命中「${hit.snippet}」）`);
+                }
+                if (/過半數/.test(rawSourceText) && !/半數以上/.test(rawSourceText)) {
+                    const hit = findAffirmativeMatch(text, /半數以上/);
+                    if (hit) issues.push(`[P1] ${secLabel}：比例用語失真（原文「過半數」，命中「${hit.snippet}」）`);
+                }
+
+                // 13. 民國／西元假矛盾（FP05 已修復）
+                const hitEra = findAffirmativeMatch(text, /(?:民國)?\s*1\d{2}\s*年.{0,22}20\d{2}\s*年.{0,14}(?:矛盾|衝突|不一致)|紀年(?:不一致|衝突|矛盾)/);
+                if (hitEra) issues.push(`[P1] ${secLabel}：民國與西元換算一致，請勿誤列為矛盾（命中「${hitEra.snippet}」）`);
+
+                // 14. 過度承諾（FP04 已修復）
+                const hitPromise = findAffirmativeMatch(text, /全拿|必拿滿分|必然得分|100%\s*得標|保證滿分|穩拿/);
+                if (hitPromise) issues.push(`[P1] ${secLabel}：包含過度承諾用語（命中「${hitPromise.snippet}」）`);
+
+                // 15. 未上傳我方實績檔案卻代為背書
+                if (!hasProposalEvidence && !s.is_assumption) {
+                    const entityPat = ourEntity ? `(?:我方|本團隊|${escapeRegExp(ourEntity)})` : `(?:我方|本團隊)`;
+                    const hit = findAffirmativeMatch(text, new RegExp(`${entityPat}.{0,16}(?:已具備|具備豐富|擁有豐富|完全符合).{0,20}(?:實績|經驗|資格)`));
+                    if (hit && !/待驗證|待補|缺乏證據|待提交/.test(hit.snippet)) {
+                        issues.push(`[P1] ${secLabel}：未提供我方能力證明卻宣稱已具備實績（命中「${hit.snippet}」）`);
+                    }
+                }
+
+                // 16. 保險憑證「正本或繳費證明」→「正本及繳費證明」
+                if (/保險單正本或繳費證明/.test(rawSourceText)) {
+                    const hit = findAffirmativeMatch(text, /保險單正本\s*[及與和]\s*繳費證明/);
+                    if (hit) issues.push(`[P1] ${secLabel}：保險憑證誤寫（「正本或繳費證明」誤寫為「及」，命中「${hit.snippet}」）`);
+                }
+
+                // 17. 品牌與產地混同
+                const hitOrigin = findAffirmativeMatch(text, /非中國品牌.{0,12}(?:即為|等於|意即).{0,10}非中國製造|產地證明(?:即可)?替代品牌/);
+                if (hitOrigin) issues.push(`[P1] ${secLabel}：品牌／資本來源與產地須各自判讀（命中「${hitOrigin.snippet}」）`);
+
+                // 18. 公式支持檢查
                 const formulaText = [
-                    s.content,
-                    s.conditions,
+                    s.content, s.conditions,
                     ...(s.table || []).flatMap(row => Object.values(row).filter(v => typeof v === 'string'))
                 ].join('\n');
                 const parsedFormulas = extractFormulas(formulaText);
@@ -568,6 +743,7 @@
                     }
                 }
 
+                // 19. 跨報告結構化主張一致性檢查（FP06 已強化正規化）
                 for (const c of s.claims || []) {
                     checkIds(c.evidence_ids, secLabel + '主張');
                     if (!c.key || !Object.prototype.hasOwnProperty.call(c, 'value')) {
@@ -586,14 +762,107 @@
             const dedupIssues = [...new Set(issues)];
             return {
                 status: dedupIssues.length ? 'NEEDS_REVIEW' : 'CHECKS_PASSED',
-                scope: '跨案通用引擎：短碼映射還原、證據ID、動態連字號／比較子／合計金額與法務語意檢查（仍須人工簽核原檔）',
+                scope: 'V3.4 否定句感知驗證器：證據ID、動態連字號／比較子／合計金額、保固保險邊界、買斷權限與跨報告同義正規化（不取代人工全文覆核）',
                 issues: dedupIssues,
                 claims,
                 report
             };
         }
 
-        const api = { validate, extractFormulas, normalizeClaimValue, extractStrictSpecs, extractHyphenRanges, extractCombinedAmounts };
+        // 內建 10 項正反回歸測試套件（對照外部複核報告第 6 節）
+        function runRegressionSuite() {
+            const dummyRec = [{ evidence: { cells: [{ evidence_id: 'DOC1:page:1', filename: 'test.pdf', page_number: 1, raw_value: '原文測試' }] } }];
+            const baseSource = '預計金額500萬元，超過者得不予接受。押標金得移作履約保證金。未達合格分數且經過半數委員決議不合格者不得成為優勝廠商。請提供2式主視覺。驗收合格日起保固2年。保險期間開工至驗收合格。取得無時限合法使用權。信噪比>=70dB，噪音小於40dB。';
+
+            function testDoc(content) {
+                return validate({
+                    report_title: 'T', summary: '',
+                    sections: [{ heading: 'S1', evidence_ids: ['DOC1:page:1'], content, is_assumption: false, claims: [] }]
+                }, dummyRec, [], false, { rawSourceText: baseSource, hasProposalEvidence: false });
+            }
+
+            const results = [];
+            const assertCase = (name, pass, detail) => results.push({ name, pass, detail });
+
+            // 1. FP01 正反對照
+            const r1a = testDoc('押標金25萬元得於訂約時移作履約保證金，不可寫反為履保金移作押標金。');
+            const r1b = testDoc('得標後應將履約保證金移作押標金。');
+            assertCase('1. 保證金移充方向（否定句不誤報／反向應攔截）',
+                !r1a.issues.some(x => x.includes('移充方向')) && r1b.issues.some(x => x.includes('移充方向')),
+                `否定句:${r1a.issues.length}誤報 / 反向:${r1b.issues.some(x => x.includes('移充方向')) ? '已攔截' : '漏檢'}`);
+
+            // 2. FP02 正反對照
+            const r2a = testDoc('超過預計金額者工研院得不予接受，並非一律自動失格。');
+            const r2b = testDoc('報價超過預計金額者一律自動失格。');
+            assertCase('2. 自動失格（否定句不誤報／肯定應攔截）',
+                !r2a.issues.some(x => x.includes('法務用語')) && r2b.issues.some(x => x.includes('法務用語')),
+                `否定句:${r2a.issues.length}誤報 / 肯定:${r2b.issues.some(x => x.includes('法務用語')) ? '已攔截' : '漏檢'}`);
+
+            // 3. FP03 正反對照
+            const r3a = testDoc('注意法條為過半數，絕不可誤寫或放寬為半數以上。');
+            const r3b = testDoc('本案評選經委員半數以上決議即可。');
+            assertCase('3. 過半數辨析（辨析句不誤報／誤用應攔截）',
+                !r3a.issues.some(x => x.includes('比例用語')) && r3b.issues.some(x => x.includes('比例用語')),
+                `辨析句:${r3a.issues.length}誤報 / 誤用:${r3b.issues.some(x => x.includes('比例用語')) ? '已攔截' : '漏檢'}`);
+
+            // 4. FP04 正反對照
+            const r4a = testDoc('評分項目無必然滿分或得標保證，無法保證滿分。');
+            const r4b = testDoc('本策略可確保CSR項目3分全拿，必拿滿分。');
+            assertCase('4. 過度承諾（無保證聲明不誤報／全拿應攔截）',
+                !r4a.issues.some(x => x.includes('過度承諾')) && r4b.issues.some(x => x.includes('過度承諾')),
+                `聲明句:${r4a.issues.length}誤報 / 全拿:${r4b.issues.some(x => x.includes('過度承諾')) ? '已攔截' : '漏檢'}`);
+
+            // 5. FP05 & FP06 同義正規化
+            const nDay1 = normalizeClaimValue('決標後10日內訂約(末日為例假日得順延1日)');
+            const nDay2 = normalizeClaimValue('決標後十日內(末日為例假日得順延一日)完成訂約');
+            const nPct1 = normalizeClaimValue('40% / 40% / 20%依每月定期付款方式支付');
+            const nPct2 = normalizeClaimValue('分期支付40%、40%、20%(依每月定期付款方式支付)');
+            const nDate1 = normalizeClaimValue('民國116年09月15日');
+            const nDate2 = normalizeClaimValue('2027/09/15');
+            assertCase('5. 民國西元與同義改寫正規化（FP05/FP06）',
+                nDay1 === nDay2 && nPct1 === nPct2 && nDate1 === nDate2,
+                `日期:${nDate1 === nDate2} / 訂約:${nDay1 === nDay2} / 付款:${nPct1 === nPct2}`);
+
+            // 6. FN01 GPRS「無圖無實品」分類測試
+            const cGprs = root.RFPEvidenceAudit.classifyItemType('待定(大事紀-無圖無實品)');
+            const cPhys = root.RFPEvidenceAudit.classifyItemType('實體文物');
+            const cPhoto = root.RFPEvidenceAudit.classifyItemType('照片');
+            assertCase('6. Excel 展品形式分類（無圖無實品→待定，不誤歸實體）',
+                cGprs === 'pending' && cPhys === 'physical_or_replica' && cPhoto === 'media_only',
+                `GPRS:${cGprs} / 實體:${cPhys} / 照片:${cPhoto}`);
+
+            // 7. FN02 主視覺 2 式提案 vs 製作
+            const r7a = testDoc('本階段將提供主視覺2式提案供選，經核定後擇一製作。');
+            const r7b = testDoc('WP3：完成主視覺2式製作並交付現場安裝。');
+            assertCase('7. 主視覺2式（提案供選通過／擴寫2式製作攔截）',
+                !r7a.issues.some(x => x.includes('2式實體製作')) && r7b.issues.some(x => x.includes('2式實體製作')),
+                `供選:${r7a.issues.length}誤報 / 擴寫:${r7b.issues.some(x => x.includes('2式實體製作')) ? '已攔截' : '漏檢'}`);
+
+            // 8. FN03 保固2年錯接保險2年
+            const r8a = testDoc('履約標的驗收合格日起保固2年；工程綜合保險涵蓋開工至驗收合格。');
+            const r8b = testDoc('財務風險須預估2年期綜合保險保費支出。');
+            assertCase('8. 保固與保險年期分離（2年期綜合保險應攔截）',
+                !r8a.issues.some(x => x.includes('保險年期')) && r8b.issues.some(x => x.includes('保險年期')),
+                `分離:${r8a.issues.length}誤報 / 錯接:${r8b.issues.some(x => x.includes('保險年期')) ? '已攔截' : '漏檢'}`);
+
+            // 9. FN05 合法使用權被強化為買斷
+            const r9a = testDoc('所有第三方素材均須取得無時限合法使用權授權證明。');
+            const r9b = testDoc('若未採無時限永久買斷，將直接造成驗收卡關。');
+            assertCase('9. 授權與買斷區分（未明文買斷時攔截強化）',
+                !r9a.issues.some(x => x.includes('買斷')) && r9b.issues.some(x => x.includes('買斷')),
+                `授權:${r9a.issues.length}誤報 / 買斷:${r9b.issues.some(x => x.includes('買斷')) ? '已攔截' : '漏檢'}`);
+
+            // 10. FN14 >=70dB 含等於 vs <40dB 嚴格小於
+            const r10a = testDoc('指向性喇叭信噪比需達70dB以上，投影機噪音需小於40dB。');
+            const r10b = testDoc('投影機噪音需40dB即可。');
+            assertCase('10. 比較子精度（>=70dB容許以上／<40dB不可降階為40dB）',
+                !r10a.issues.some(x => x.includes('比較子')) && r10b.issues.some(x => x.includes('比較子')),
+                `合規:${r10a.issues.length}誤報 / 降階:${r10b.issues.some(x => x.includes('比較子')) ? '已攔截' : '漏檢'}`);
+
+            return results;
+        }
+
+        const api = { validate, extractFormulas, normalizeClaimValue, extractStrictSpecs, extractHyphenRanges, extractCombinedAmounts, findAffirmativeMatch, runRegressionSuite };
         if (typeof module !== 'undefined' && module.exports) module.exports = api;
         root.RFPReportValidator = api;
     })(typeof window !== 'undefined' ? window : globalThis);
@@ -612,8 +881,7 @@
 
             return (report.sections || []).map((s, i) => {
                 const text = [
-                    s.content,
-                    s.conditions,
+                    s.content, s.conditions,
                     ...(s.table || []).flatMap(row => Object.values(row).filter(v => typeof v === 'string'))
                 ].join('\n');
                 const formulas = parser.extractFormulas(text).filter(x => !x.proposed).map(x => x.formula);
@@ -715,9 +983,7 @@
 </head>
 <body class="min-h-screen flex flex-col">
 
-    <!-- =====================================================================
-         頂部導覽列
-         ===================================================================== -->
+    <!-- 頂部導覽列 -->
     <header class="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-40">
         <div class="max-w-[1440px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3 min-w-0">
@@ -725,10 +991,10 @@
                 <div class="min-w-0">
                     <div class="flex items-center gap-2">
                         <h1 class="text-sm sm:text-base font-bold tracking-tight truncate">TonyStudio RFP Intelligence Framework™</h1>
-                        <span class="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">V3.3 雙模型省錢版</span>
+                        <span class="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">V3.4 高精準度稽核版</span>
                     </div>
                     <div class="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5">
-                        <span class="truncate">雙模型切換 ＋ 智慧思考分級 ＋ 即時台幣費用監控</span>
+                        <span class="truncate">雙模型分級 ＋ 否定句感知驗證 ＋ 4 層簽核追溯</span>
                         <span class="px-2 py-0.5 rounded-full bg-slate-800 text-amber-300 border border-slate-700 text-[10px] shrink-0">
                             <i class="fa-solid fa-bolt text-amber-400 mr-1"></i><span id="headerModelText">gemini-3.8-flash</span>
                         </span>
@@ -760,12 +1026,10 @@
         </div>
     </header>
 
-    <!-- =====================================================================
-         主工作區：穩固兩欄網格（左側 4 欄控制中心 + 右側 8 欄報告工作台）
-         ===================================================================== -->
+    <!-- 主工作區 -->
     <main class="max-w-[1440px] w-full mx-auto px-4 py-5 flex-grow grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
 
-        <!-- ==================== 左側控制面板 (4 欄) ==================== -->
+        <!-- 左側控制面板 (4 欄) -->
         <aside class="lg:col-span-4 space-y-3">
 
             <div class="card overflow-hidden">
@@ -778,7 +1042,7 @@
                         <button id="newProjectBtn" type="button" class="bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 px-2 py-1 rounded-md text-[11px] font-semibold transition-colors">
                             <i class="fa-solid fa-plus"></i> 新案
                         </button>
-                        <button id="cloudModalBtn" type="button" class="bg-orange-500 hover:bg-orange-600 text-white px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-1" title="需登入 Google 帳號方可使用個人雲端隔離空間">
+                        <button id="cloudModalBtn" type="button" class="bg-orange-500 hover:bg-orange-600 text-white px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-1">
                             <i class="fa-solid fa-cloud"></i> 個人雲端
                         </button>
                         <button id="quickSaveBtn" type="button" class="hidden bg-white hover:bg-orange-50 text-orange-600 border border-orange-200 px-2 py-1 rounded-md text-[11px] font-semibold" title="覆寫儲存至個人雲端">
@@ -802,13 +1066,13 @@
                 </div>
             </div>
 
-            <!-- ==================== 頁籤 1：資料與資安 ==================== -->
+            <!-- 頁籤 1：資料與資安 -->
             <div id="panel-setup" class="space-y-3">
 
                 <section class="card p-3.5 bg-slate-900 text-white border-slate-800 space-y-2.5">
                     <div class="flex items-center justify-between">
                         <h2 class="text-xs font-bold flex items-center gap-2">
-                            <i class="fa-solid fa-key text-amber-400"></i> Gemini API 金鑰與資安閘門
+                            <i class="fa-solid fa-key text-amber-400"></i> Gemini API 金鑰與模型設定
                         </h2>
                         <span id="keyStatusPill" class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">未設定</span>
                     </div>
@@ -828,7 +1092,7 @@
                             <option value="gemini-4-hydrogen">gemini-4-hydrogen（深度推理｜複雜分析專用）</option>
                         </select>
                     </div>
-                    <div id="thinkingLevelRow" class="flex items-center gap-2">
+                    <div class="flex items-center gap-2">
                         <label for="thinkingLevelSelect" class="text-[11px] text-slate-400 shrink-0">思考層級：</label>
                         <select id="thinkingLevelSelect" class="flex-grow bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-100 outline-none disabled:opacity-50">
                             <option value="AUTO" selected>自動分級（推薦省錢：輕量LOW／一般MED／稽核HIGH）</option>
@@ -837,9 +1101,7 @@
                             <option value="HIGH">HIGH（深度推理，思考費較高）</option>
                         </select>
                     </div>
-                    <div id="modelPricingHint" class="text-[10px] text-slate-400 leading-snug">
-                        目前單價（估）：輸入 $0.75 / 1M｜輸出(含思考) $3.75 / 1M（2027/01/01 起調整與 4-hydrogen 同價）。
-                    </div>
+                    <div id="modelPricingHint" class="text-[10px] text-slate-400 leading-snug"></div>
                     <label class="flex items-start gap-2 text-[11px] text-amber-200 bg-amber-950/50 border border-amber-800/60 rounded-lg p-2 cursor-pointer select-none">
                         <input type="checkbox" id="zdrConfirmCheck" class="mt-0.5 rounded border-amber-600 text-amber-500">
                         <span><b>機密與零留存確認</b>：我已確認本案文件符合業主保密條款，且所使用 API 帳號具備適當資安權限（呼叫 AI 前必勾）。</span>
@@ -863,14 +1125,14 @@
 
                     <div id="capacityWarning" class="hidden text-[11px] bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-2 leading-relaxed">
                         <i class="fa-solid fa-triangle-exclamation text-amber-600 mr-1"></i>
-                        <b>大標案容量警示</b>：目前啟用總字數超過 80K 字元，可能引發 LLM 中間遺忘效應。建議取消勾選非相關附件，分批聚焦分析。
+                        <b>大標案容量警示</b>：目前啟用總字數超過 80K 字元，建議取消勾選非相關附件分批聚焦分析。
                     </div>
 
                     <textarea id="rfpContext" rows="2" placeholder="亦可直接貼上 RFP 文字條文..." class="w-full p-2 border border-slate-300 rounded-lg focus:border-blue-500 outline-none text-xs resize-y"></textarea>
 
                     <label class="flex items-start gap-2 text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-2 cursor-pointer select-none">
                         <input type="checkbox" id="enableMultimodalPdf" checked class="mt-0.5 rounded border-slate-300 text-blue-600">
-                        <span><b>啟用 PDF 視覺多模態解析</b>：自動將前 6 頁平面圖／簡報頁轉圖送交判讀（上限 8 張）。</span>
+                        <span><b>啟用 PDF 視覺影像輸入</b>：將前 6 頁圖說轉圖送交判讀（上限 8 頁），並於報告列出精確輸入清冊。</span>
                     </label>
                 </section>
 
@@ -904,7 +1166,7 @@
                 </button>
             </div>
 
-            <!-- ==================== 頁籤 2：基準簽核與盲區雷達 ==================== -->
+            <!-- 頁籤 2：基準簽核與盲區雷達 -->
             <div id="panel-ssot" class="hidden space-y-3">
 
                 <section class="card p-3.5 border-l-4 border-l-red-500 space-y-2">
@@ -915,7 +1177,7 @@
                         <span id="blindSpotCountBadge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">0 頁提醒</span>
                     </div>
                     <p class="text-[11px] text-slate-500 leading-relaxed">
-                        PDF 文字解析無法讀取「☑/□ 勾選狀態」與「掃描影像頁」。下方自動列出本案<b>必須人工肉眼核對原檔</b>的頁碼：
+                        PDF 文字解析無法讀取「☑/□ 勾選狀態」與「掃描影像頁」。下方列出<b>必須人工肉眼核對原檔</b>的頁碼：
                     </p>
                     <div id="blindSpotList" class="text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-500 max-h-36 overflow-y-auto space-y-1">
                         尚未上傳 PDF 或未偵測到盲區頁。
@@ -929,23 +1191,20 @@
                         </h2>
                         <span id="ssotGateBadge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">未簽核</span>
                     </div>
-                    <p class="text-[11px] text-slate-500 leading-relaxed">
-                        每項關鍵事實須由人工核對原檔並勾選確認。<b>未全項簽核前，所有報告一律鎖定為「未簽核初稿」</b>。
-                    </p>
+                    <div class="flex items-center gap-2">
+                        <label for="approverNameInput" class="text-[11px] text-slate-600 shrink-0 font-semibold">簽核覆核人：</label>
+                        <input type="text" id="approverNameInput" placeholder="填寫覆核人姓名（留存於匯出稽核軌跡）" class="flex-grow border border-slate-300 rounded-lg px-2 py-1 text-xs outline-none focus:border-emerald-500">
+                    </div>
                     <div class="flex gap-2">
                         <button id="extractSsotBtn" type="button" class="flex-grow bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50">
                             <i class="fa-solid fa-wand-sparkles"></i> 一鍵萃取 SSOT
                         </button>
-                        <button id="addSsotRowBtn" type="button" class="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-2.5 py-2 rounded-lg text-xs font-semibold" title="手動新增一筆基準項目">
+                        <button id="addSsotRowBtn" type="button" class="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-2.5 py-2 rounded-lg text-xs font-semibold">
                             <i class="fa-solid fa-plus"></i> 新增
                         </button>
                     </div>
 
-                    <div id="ssotRowsContainer" class="space-y-2 max-h-72 overflow-y-auto pr-0.5">
-                        <div class="text-[11px] text-slate-400 text-center py-4 bg-slate-50 rounded-lg border border-dashed border-slate-200">
-                            尚無基準項目，請點擊「一鍵萃取 SSOT」或「新增」。
-                        </div>
-                    </div>
+                    <div id="ssotRowsContainer" class="space-y-2 max-h-72 overflow-y-auto pr-0.5"></div>
                 </section>
 
                 <section class="card p-3.5 border-l-4 border-l-blue-600 space-y-2">
@@ -955,7 +1214,7 @@
                         </h2>
                         <span id="excelAuditBadge" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">待命</span>
                     </div>
-                    <div id="excelFindingsBox" class="text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-600 max-h-36 overflow-y-auto space-y-1">
+                    <div id="excelFindingsBox" class="text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-600 max-h-40 overflow-y-auto space-y-1">
                         尚未上傳 Excel 檔案。
                     </div>
                     <div class="grid grid-cols-3 gap-1.5">
@@ -963,6 +1222,9 @@
                         <button id="dlTestsBtn" type="button" disabled class="px-2 py-1.5 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40">測試 JSON</button>
                         <button id="dlValidationBtn" type="button" class="px-2 py-1.5 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50">檢查 JSON</button>
                     </div>
+                    <button id="runRegressionBtn" type="button" class="w-full mt-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition-colors flex items-center justify-center gap-1.5">
+                        <i class="fa-solid fa-vial-circle-check"></i> 執行驗證器 10 項正反回歸測試
+                    </button>
                 </section>
 
                 <button type="button" onclick="window.switchTab('workflows')" class="w-full bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-xl text-xs font-bold shadow-sm transition-colors flex items-center justify-center gap-2">
@@ -971,7 +1233,7 @@
                 </button>
             </div>
 
-            <!-- ==================== 頁籤 3：11 大核心戰略報告 ==================== -->
+            <!-- 頁籤 3：11 大核心戰略報告 -->
             <div id="panel-workflows" class="hidden space-y-2.5">
                 <div class="card p-3 bg-blue-50/70 border-blue-200 text-[11px] text-blue-900 leading-relaxed">
                     <i class="fa-solid fa-circle-info text-blue-600 mr-1"></i>
@@ -981,7 +1243,7 @@
             </div>
         </aside>
 
-        <!-- ==================== 右側報告輸出面板 (8 欄) ==================== -->
+        <!-- 右側報告輸出面板 (8 欄) -->
         <section class="lg:col-span-8 card flex flex-col min-h-[640px] overflow-hidden">
 
             <div class="bg-slate-50 border-b border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
@@ -1003,8 +1265,11 @@
                     <button id="copyBtn" type="button" class="hidden bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 px-2.5 py-1.5 rounded-lg text-xs font-semibold items-center gap-1">
                         <i class="fa-regular fa-copy"></i> <span>複製</span>
                     </button>
-                    <button id="exportWordBtn" type="button" class="hidden bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold items-center gap-1.5">
-                        <i class="fa-solid fa-file-word"></i> <span>匯出草稿 (.doc)</span>
+                    <button id="exportHtmlBtn" type="button" class="hidden bg-slate-700 hover:bg-slate-800 text-white px-2.5 py-1.5 rounded-lg text-xs font-semibold items-center gap-1.5" title="匯出標準乾淨 HTML（附錄集中證據，可另存 PDF）">
+                        <i class="fa-solid fa-file-code"></i> <span>匯出 HTML</span>
+                    </button>
+                    <button id="exportWordBtn" type="button" class="hidden bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold items-center gap-1.5" title="匯出 Word 相容工作草稿（附錄集中證據，對外前須另存 DOCX 覆核）">
+                        <i class="fa-solid fa-file-word"></i> <span>匯出 Word 草稿</span>
                     </button>
                 </div>
             </div>
@@ -1019,7 +1284,7 @@
                 </div>
                 <div class="flex items-center gap-2.5">
                     <span id="tokenMonitorTotal" class="font-semibold text-emerald-300">本工作階段累計：0 Tokens (約 NT$ 0.00)</span>
-                    <button id="resetCostBtn" type="button" class="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors" title="歸零累計統計">歸零</button>
+                    <button id="resetCostBtn" type="button" class="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors">歸零</button>
                 </div>
             </div>
 
@@ -1029,9 +1294,9 @@
                     <div class="w-16 h-16 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center mb-4">
                         <i class="fa-solid fa-shield-halved text-3xl text-blue-600"></i>
                     </div>
-                    <h3 class="text-base font-extrabold text-slate-800">TonyStudio RFP 跨案通用拆解引擎 (V3.3)</h3>
-                    <p class="text-xs text-slate-500 max-w-md mt-1.5 leading-relaxed">
-                        支援 <b>gemini-3.8-flash / gemini-4-hydrogen 雙模型切換</b>、智慧思考層級分級與即時台幣費用監控，兼顧億級標案精度與 API 成本控管。
+                    <h3 class="text-base font-extrabold text-slate-800">TonyStudio RFP 跨案通用拆解引擎 (V3.4)</h3>
+                    <p class="text-xs text-slate-500 max-w-lg mt-1.5 leading-relaxed">
+                        已整合外部複核修正：<b>否定句感知驗證（消除誤報）</b>、<b>Excel 實體／待定／媒體分口徑盤點</b>、<b>唯一短碼 (`F5-S1-R8`)</b>、<b>4 層簽核生命週期</b>與<b>附錄集中證據匯出</b>。
                     </p>
 
                     <div class="mt-6 w-full max-w-md bg-slate-50 border border-slate-200 rounded-xl p-4 text-left space-y-2.5 text-xs">
@@ -1045,7 +1310,7 @@
                 <div id="loadingState" class="hidden py-20 flex flex-col items-center justify-center text-center">
                     <div class="w-11 h-11 rounded-full border-4 border-blue-100 border-t-blue-600 animate-spin mb-4"></div>
                     <h3 id="loadingTitle" class="text-sm font-bold text-slate-800">正在執行深度比對與法務稽核...</h3>
-                    <p id="loadingSubtext" class="text-xs text-slate-500 mt-1.5">請稍候，思考型模型正在比對多份文件與動態規格條件</p>
+                    <p id="loadingSubtext" class="text-xs text-slate-500 mt-1.5"></p>
                 </div>
 
                 <div id="resultContent" class="hidden"></div>
@@ -1059,9 +1324,9 @@
 
     <!-- Modal 1：自訂對話框 -->
     <div id="customDialog" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
-        <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 text-center">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 text-center">
             <div id="dialogIcon" class="mb-3 text-3xl"></div>
-            <p id="dialogMessage" class="text-slate-800 font-medium mb-5 text-sm whitespace-pre-wrap leading-relaxed"></p>
+            <p id="dialogMessage" class="text-slate-800 font-medium mb-5 text-xs whitespace-pre-wrap leading-relaxed text-left max-h-[60vh] overflow-y-auto"></p>
             <div class="flex justify-center gap-2.5">
                 <button id="dialogCancelBtn" type="button" class="hidden px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold">取消</button>
                 <button id="dialogConfirmBtn" type="button" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold">確定</button>
@@ -1143,7 +1408,7 @@
     </div>
 
     <!-- =====================================================================
-         主應用程式腳本 (V3.2：短代碼映射 + 32K 防截斷 + 透明化診斷)
+         主應用程式腳本 (V3.4)
          ===================================================================== -->
     <script>
     (function() {
@@ -1153,6 +1418,15 @@
             return String(str ?? '')
                 .replace(/&/g, '&amp;').replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        // FN07 修復：保護原文中的乘號 (*) 與波浪號 (~)，避免 Marked.js 吃掉符號變成光罩2、cmo.1、110V220V
+        function renderSafeMarkdown(rawMd) {
+            let safe = String(rawMd || '');
+            // 保護數字/單位/中文間的單一 * 或 ~（例如 光罩*2、cm*o.1、110V~220V）
+            safe = safe.replace(/([0-9A-Za-z\u4e00-\u9fff])\*([0-9A-Za-z\u4e00-\u9fff.])/g, '$1\\*$2');
+            safe = safe.replace(/([0-9A-Za-z\u4e00-\u9fff])~([0-9A-Za-z\u4e00-\u9fff])/g, '$1\\~$2');
+            return typeof marked !== 'undefined' ? marked.parse(safe) : `<p>${escapeHtml(rawMd)}</p>`;
         }
 
         function safeUUID() {
@@ -1184,27 +1458,39 @@
             setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
 
-        const SYSTEM_PROMPT = `你是 TonyStudio 首席標案分析師，負責各類政府、法人與企業 RFP 的高精度拆解與合規稽核。
+        function getTodayStr() {
+            const d = new Date();
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
 
-【跨案通用絕對保真規則】（違反將觸發系統紅燈）：
-1. 每個事實區塊必須填入真實存在的短代碼 evidence_ids（例如 "F1-P1"、"F5-R12"，直接選自原文標記 [ID: xxx]，禁空陣列），嚴禁捏造頁碼或儲存格。
-2. 民國年 + 1911 = 西元年，兩者一致絕非矛盾；日期請並列（如西元與民國對照）。
-3. 嚴格保留比較子、連字號與法務原字：
-   - 保留所有「大於／超過／>=／至少／小於／<=」與數值單位，絕不可降階為等於。
-   - 保留連字號區間（如 2–3件、8–10分鐘），嚴防掉字黏連。
+        function buildSystemPrompt() {
+            return `你是 TonyStudio 首席標案分析師，負責各類政府、法人與企業 RFP 的高精度拆解與合規稽核。
+【執行基準日期】：今天是 ${getTodayStr()}。請以今日為準判別「過去／當年度／未來」（不可把當年度項目一概稱為未來）。
+
+【跨案通用絕對保真規則】：
+1. 精準短碼引用：每個事實區塊必須填入真實存在的短代碼 evidence_ids（如 "F1-P1"、"F5-S1-R4"，直接選自原文標記 [ID:xxx]，禁空陣列），且所引用的 ID 必須直接支持該區塊的數字與主張。
+2. 民國年 + 1911 = 西元年，兩者一致絕非矛盾。
+3. 嚴格保留比較子、原符號與法務原字：
+   - 保留嚴格比較子（大於／超過／小於）與含等於比較子（>=／<=／以上／以下）之區別；例如「>=70dB」本來包含等於 70，不可誤稱不可等於 70；「大於 4K」不等於必須改列 8K，不得自行推定唯一級別。
+   - 保留原文所有乘號(*)、波浪號(~)與連字號(–)，例如「2–3件」、「光罩*2」、「110V~220V」，不可刪減符號。
    - 「得不予接受」不可改寫為「一律自動失格」；「正本或繳費證明」不可改寫為「正本及繳費證明」。
    - 「合計 X 萬元」不可改寫為「各 X 萬元」；「過半數」不可改寫為「半數以上」。
    - 「地面至樓板高度」不可誤稱完成面「淨高」；不可重複扣除已排除之面積。
    - 押標金可移充履保金（不可寫反）；契約與須知期限兩條件均須滿足（不可寫「或」）。
-   - 非中國／非陸資品牌不等於非中國製造，須各自記錄判讀。
-   - 若標案有「不含於本案預算／另案採購」項目，須分項釐清設備本體與電源、配線、安裝、整合測試及保固之介面責任。
-4. 強制門檻 vs 內部建議：僅明文證照屬投標門檻；個別職稱、WBS、簡報配時屬內部建議（is_assumption: true）。
+   - 嚴格區分「保固年期」（如驗收後 2 年正常使用瑕疵免費維護）、「諮詢服務」（如履約及保固期間免費諮詢）與「工程保險期間」（如開工至驗收合格），禁止把 2 年保固套用到工程保險，也不得將維護擴大為無條件免費現場支援。
+   - 嚴格區分「成果智財權」與「第三方素材無時限合法使用權」，未明文要求時絕不可自行強化為「永久買斷」。
+   - 若標案有「2式」等設計提案要求，未經確認前不可擴寫為「2式實體製作」。
+   - 若標案有「不含於本案預算」項目，不可在未釋疑前斷言特定採購主體或預埋管線／責任切割為原文已逐項指定，須標示「待確認／我方建議分工」。
+   - 契約調價、罰則等規則在所有摘要重述中皆須保留「例外條件」（例如：先依約定方式調整，未約定者始依同一比率）。
+   - 歷史組織沿革／業務移轉不必然構成展示範圍矛盾，須區分歷史脈絡與現行歸屬。
+   - 區分「官方明文要求」、「建議備查」與「原文未規定」（不可把光碟／隨身碟或「無須用印」等未明文事項寫成官方強制規定）。
+4. 簡報配時算術：若規劃簡報時間，須明分「內容分鐘數 + 緩衝分鐘數 = 總分鐘數」，緩衝只能計一次，不可重複加總。
 5. 若未提供我方能力證明檔案，嚴禁代為宣稱我方已具備實績，一律標示「待驗證／待補證據」；嚴禁「全拿／必拿滿分／100%得標」。
-6. 若提供【已鎖定之 SSOT 基準】，報告正文、摘要與表格必須 100% 遵守該基準。
+6. 若提供【已鎖定之 SSOT 基準】或【Excel 精準分類統計】，報告正文與表格必須 100% 遵守該口徑，不可自行縮減或改寫數字。
 
 【JSON 嚴格格式】
 - 字串內嚴禁真實換行（一律寫成 \\n），嚴禁未跳脫雙引號（請改用單引號 ' 或全形 「」），嚴禁尾隨逗號。
-- 每個區塊的 claims 保持精簡（每區塊 2~5 條核心主張即可），避免過度冗長。
+- 每個區塊的 claims 保持精簡（2~5 條核心主張）。
 {
   "report_title": "報告標題",
   "summary": "執行摘要",
@@ -1221,6 +1507,7 @@
     }
   ]
 }`;
+        }
 
         window.RFPReportState = {
             history: [],
@@ -1228,7 +1515,7 @@
             latest: null,
             visibleReport: null,
             reportCache: {},
-            app_version: '3.3'
+            app_version: '3.4'
         };
 
         let currentApiKey = localStorage.getItem('gemini_api_key') || '';
@@ -1244,12 +1531,13 @@
         let proposalFiles = [];
         let manualRecord = null;
         let ssotItems = [];
+        let ssotApprovalMeta = { approved_by: '', approved_at: null, source_fingerprint: '' };
         let auditResults = [];
         let isProcessing = false;
         let activeWorkflowId = null;
         let currentProjectId = null;
         let currentProjectName = '未命名專案';
-        let chatHistory = [{ role: 'model', parts: [{ text: '你好！我是 TONY 顧問（V3.3 雙模型省錢版）。已啟用智慧思考分級與即時台幣費用監控，歡迎開始分析！' }] }];
+        let chatHistory = [{ role: 'model', parts: [{ text: '你好！我是 TONY 顧問（V3.4 高精準度稽核版）。已修復否定句誤報、Excel 分類統計與費用監控，歡迎開始分析！' }] }];
 
         const el = {
             apiKeyInput: document.getElementById('apiKeyInput'),
@@ -1278,6 +1566,7 @@
             competitorInput: document.getElementById('competitorInput'),
             blindSpotList: document.getElementById('blindSpotList'),
             blindSpotCountBadge: document.getElementById('blindSpotCountBadge'),
+            approverNameInput: document.getElementById('approverNameInput'),
             ssotRowsContainer: document.getElementById('ssotRowsContainer'),
             ssotGateBadge: document.getElementById('ssotGateBadge'),
             ssotTabPill: document.getElementById('ssotTabPill'),
@@ -1288,12 +1577,14 @@
             dlEvidenceBtn: document.getElementById('dlEvidenceBtn'),
             dlTestsBtn: document.getElementById('dlTestsBtn'),
             dlValidationBtn: document.getElementById('dlValidationBtn'),
+            runRegressionBtn: document.getElementById('runRegressionBtn'),
             workflowButtons: document.getElementById('workflowButtons'),
             reportCountBadge: document.getElementById('reportCountBadge'),
             activeWorkflowSubtitle: document.getElementById('activeWorkflowSubtitle'),
             statusBadge: document.getElementById('statusBadge'),
             regenBtn: document.getElementById('regenBtn'),
             copyBtn: document.getElementById('copyBtn'),
+            exportHtmlBtn: document.getElementById('exportHtmlBtn'),
             exportWordBtn: document.getElementById('exportWordBtn'),
             emptyState: document.getElementById('emptyState'),
             loadingState: document.getElementById('loadingState'),
@@ -1357,8 +1648,14 @@
             el.statusBadge.className = `px-2.5 py-1 text-[11px] rounded-full font-semibold ${map[variant] || map.idle}`;
         }
 
+        // EX01：檢查 SSOT 簽核是否有效且未因來源變更失效
         function isSsotSignedOff() {
-            return ssotItems.length > 0 && ssotItems.every(item => item.verified && String(item.value || '').trim() !== '');
+            const allChecked = ssotItems.length > 0 && ssotItems.every(item => item.verified && String(item.value || '').trim() !== '');
+            if (!allChecked) return false;
+            if (ssotApprovalMeta.source_fingerprint && ssotApprovalMeta.source_fingerprint !== window.RFPReportState.fingerprint) {
+                return false;
+            }
+            return true;
         }
 
         function getActiveRfpRecords() {
@@ -1367,9 +1664,7 @@
             return recs;
         }
 
-        // =====================================================================
-        // 核心優化：短代碼證據映射器（將 70 字元 SHA-256 轉為 F1-P1，省 50%+ Token）
-        // =====================================================================
+        // FN06 修復：短代碼包含工作表編號（F5-S1-R8），跨多工作表 100% 唯一無碰撞
         function buildCompactEvidenceBundle(records) {
             const shortToFull = new Map();
             const fullToShort = new Map();
@@ -1386,18 +1681,17 @@
                     let shortId = '';
                     if (c.page_number) shortId = `${fCode}-P${c.page_number}`;
                     else if (c.paragraph_number) shortId = `${fCode}-T${c.paragraph_number}`;
-                    else if (c.row_number) shortId = `${fCode}-R${c.row_number}`;
+                    else if (c.row_number) shortId = `${fCode}-S${c.sheet_index || 1}-R${c.row_number}`;
                     else if (c.cell_address) shortId = `${fCode}-C${cIdx + 1}`;
                     else shortId = `${fCode}-E${cIdx + 1}`;
 
-                    // 確保唯一性
                     if (shortToFull.has(shortId)) shortId = `${shortId}_${cIdx + 1}`;
                     shortToFull.set(shortId, c.evidence_id);
                     fullToShort.set(c.evidence_id, shortId);
 
                     const loc = c.page_number ? `第${c.page_number}頁`
                         : c.paragraph_number ? `第${c.paragraph_number}段`
-                        : c.row_number ? `${c.sheet_name} 第${c.row_number}列`
+                        : c.row_number ? `工作表「${c.sheet_name}」第${c.row_number}列`
                         : `${c.sheet_name}!${c.cell_address}`;
 
                     const val = c.original_formula
@@ -1412,12 +1706,7 @@
                 textBlocks.push(lines.join('\n'));
             });
 
-            return {
-                compactText: textBlocks.join('\n\n'),
-                rawPlainText: rawPlainParts.join('\n'),
-                shortToFull,
-                fullToShort
-            };
+            return { compactText: textBlocks.join('\n\n'), rawPlainText: rawPlainParts.join('\n'), shortToFull, fullToShort };
         }
 
         function expandShortIdsInReport(report, shortToFull) {
@@ -1462,7 +1751,7 @@
                 : 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200';
 
             const signed = isSsotSignedOff();
-            el.ssotGateBadge.textContent = signed ? `已全項簽核 (${ssotItems.length}項)` : (ssotItems.length ? `待簽核 (${ssotItems.filter(x => x.verified).length}/${ssotItems.length})` : '未簽核');
+            el.ssotGateBadge.textContent = signed ? `SSOT 已核對 (${ssotItems.length}項)` : (ssotItems.length ? `待核對 (${ssotItems.filter(x => x.verified).length}/${ssotItems.length})` : '未簽核');
             el.ssotGateBadge.className = signed
                 ? 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200'
                 : 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200';
@@ -1476,8 +1765,8 @@
                 ? `<i class="fa-solid fa-circle-check text-emerald-500"></i><span class="text-slate-800 font-medium">2. 已啟用 ${activeRecs.length} 份結構化 RFP 來源</span>`
                 : '<i class="fa-regular fa-circle text-slate-400"></i><span>2. 上傳 RFP 原始檔（PDF / Excel / Word）</span>';
             document.getElementById('chkSsot').innerHTML = signed
-                ? '<i class="fa-solid fa-circle-check text-emerald-500"></i><span class="text-slate-800 font-medium">3. SSOT 基準已完成人工簽核</span>'
-                : '<i class="fa-regular fa-circle text-slate-400"></i><span>3. 檢視 PDF 盲區頁並完成 SSOT 人工簽核</span>';
+                ? '<i class="fa-solid fa-circle-check text-emerald-500"></i><span class="text-slate-800 font-medium">3. SSOT 基準已完成人工核對</span>'
+                : '<i class="fa-regular fa-circle text-slate-400"></i><span>3. 檢視 PDF 盲區頁並完成 SSOT 人工核對</span>';
         }
 
         async function buildTextRecord(filename, rawText) {
@@ -1491,7 +1780,7 @@
                 raw_value: text
             }));
             return {
-                evidence: { schema_version: 3, filename, sha256: hash, source_id: hash, cells, audit_findings: [], extracted_at: new Date().toISOString() },
+                evidence: { schema_version: 4, filename, sha256: hash, source_id: hash, cells, audit_findings: [], extracted_at: new Date().toISOString() },
                 blindSpots: [],
                 pageImages: [],
                 tests: { filename, sha256: hash, validation_status: 'SOURCE_ONLY', validation_passed: false, tests_completed: 0 }
@@ -1501,13 +1790,10 @@
         async function parseFile(file) {
             const name = file.name.toLowerCase();
             try {
-                if (name.endsWith('.txt') || name.endsWith('.csv')) {
-                    return await buildTextRecord(file.name, await file.text());
-                }
+                if (name.endsWith('.txt') || name.endsWith('.csv')) return await buildTextRecord(file.name, await file.text());
                 if (name.endsWith('.docx')) {
                     if (typeof mammoth === 'undefined') throw new Error('Mammoth 模組未載入');
-                    const rawText = (await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() })).value;
-                    return await buildTextRecord(file.name, rawText);
+                    return await buildTextRecord(file.name, (await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() })).value);
                 }
                 if (name.endsWith('.pdf')) {
                     if (typeof pdfjsLib === 'undefined') throw new Error('PDF.js 模組未載入');
@@ -1526,15 +1812,9 @@
                         cells.push({ evidence_id: `${hash}:page:${i}`, filename: file.name, page_number: i, raw_value: text });
 
                         const reasons = [];
-                        if (text.replace(/\s+/g, '').length < 40) {
-                            reasons.push('疑似掃描影像或純圖面頁（文字極少）');
-                        }
-                        if (/[□☑☐■]|是否允許|是否屬|勾選/.test(text)) {
-                            reasons.push('含勾選框或「是否」欄位（文字層可能遺失打勾狀態）');
-                        }
-                        if (reasons.length) {
-                            blindSpots.push({ filename: file.name, page: i, reason: reasons.join('；') });
-                        }
+                        if (text.replace(/\s+/g, '').length < 40) reasons.push('疑似掃描影像或純圖面頁（文字極少）');
+                        if (/[□☑☐■]|是否允許|是否屬|勾選/.test(text)) reasons.push('含勾選框或「是否」欄位（文字層可能遺失打勾狀態）');
+                        if (reasons.length) blindSpots.push({ filename: file.name, page: i, reason: reasons.join('；') });
 
                         if (i <= maxRender) {
                             try {
@@ -1551,7 +1831,7 @@
                     }
 
                     return {
-                        evidence: { schema_version: 3, filename: file.name, sha256: hash, source_id: hash, cells, audit_findings: [], page_count: pdf.numPages, extracted_at: new Date().toISOString() },
+                        evidence: { schema_version: 4, filename: file.name, sha256: hash, source_id: hash, cells, audit_findings: [], page_count: pdf.numPages, extracted_at: new Date().toISOString() },
                         blindSpots,
                         pageImages,
                         tests: { filename: file.name, sha256: hash, validation_status: 'SOURCE_ONLY', validation_passed: false, tests_completed: 0 }
@@ -1585,13 +1865,9 @@
                 ? 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200'
                 : 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700';
 
-            if (!spots.length) {
-                el.blindSpotList.innerHTML = '<span class="text-slate-500">未偵測到掃描頁或勾選框盲區（仍建議人工抽檢重要條文）。</span>';
-            } else {
-                el.blindSpotList.innerHTML = spots.map(s =>
-                    `<div class="leading-snug text-red-900">• <b>${escapeHtml(s.filename)} 第 ${s.page} 頁</b>：${escapeHtml(s.reason)}</div>`
-                ).join('');
-            }
+            el.blindSpotList.innerHTML = !spots.length
+                ? '<span class="text-slate-500">未偵測到掃描頁或勾選框盲區（仍建議人工抽檢重要條文）。</span>'
+                : spots.map(s => `<div class="leading-snug text-red-900">• <b>${escapeHtml(s.filename)} 第 ${s.page} 頁</b>：${escapeHtml(s.reason)}</div>`).join('');
 
             auditResults = [...rfpFiles, ...proposalFiles].map(f => f.evidenceRecord).filter(Boolean);
             const findings = rfpFiles.filter(f => f.enabled).flatMap(f => f.evidenceRecord?.evidence?.audit_findings || []);
@@ -1624,15 +1900,9 @@
                         <span class="truncate font-medium ${f.enabled ? 'text-slate-800' : 'text-slate-400 line-through'}" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span>
                         <span class="text-[10px] text-slate-400 shrink-0">${charK}K</span>
                     </label>
-                    <button type="button" class="rfp-del text-slate-400 hover:text-red-500 shrink-0" title="移除"><i class="fa-solid fa-xmark"></i></button>`;
-                row.querySelector('.rfp-toggle').onchange = (e) => {
-                    rfpFiles[idx].enabled = e.target.checked;
-                    onSourceChanged();
-                };
-                row.querySelector('.rfp-del').onclick = () => {
-                    rfpFiles.splice(idx, 1);
-                    onSourceChanged();
-                };
+                    <button type="button" class="rfp-del text-slate-400 hover:text-red-500 shrink-0"><i class="fa-solid fa-xmark"></i></button>`;
+                row.querySelector('.rfp-toggle').onchange = (e) => { rfpFiles[idx].enabled = e.target.checked; onSourceChanged(); };
+                row.querySelector('.rfp-del').onclick = () => { rfpFiles.splice(idx, 1); onSourceChanged(); };
                 el.rfpFileList.appendChild(row);
             });
 
@@ -1641,11 +1911,7 @@
                 const tag = document.createElement('div');
                 tag.className = 'bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] px-2.5 py-1 rounded-full flex items-center gap-1.5';
                 tag.innerHTML = `<span class="max-w-[140px] truncate">${escapeHtml(f.name)}</span><button type="button" class="text-emerald-600 hover:text-red-500"><i class="fa-solid fa-xmark"></i></button>`;
-                tag.querySelector('button').onclick = () => {
-                    proposalFiles.splice(idx, 1);
-                    renderFileLists();
-                    updateChecklistAndBadges();
-                };
+                tag.querySelector('button').onclick = () => { proposalFiles.splice(idx, 1); renderFileLists(); updateChecklistAndBadges(); };
                 el.proposalFileList.appendChild(tag);
             });
         }
@@ -1654,15 +1920,17 @@
             const fp = el.rfpContext.value + '|' + rfpFiles.filter(f => f.enabled).map(f => f.evidenceRecord?.evidence?.sha256 || f.name).join('|');
             if (window.RFPReportState.fingerprint !== fp) {
                 window.RFPReportState.history = [];
+                // EX01：來源變更時，既有 SSOT 核定自動失效並標記快取過期
+                ssotApprovalMeta.approved_at = null;
+                ssotItems.forEach(it => { it.verified = false; });
                 Object.values(window.RFPReportState.reportCache).forEach(v => {
                     v.status = 'STALE_SOURCE';
-                    if (!v.issues.includes('[P1] 來源已變更，畫面報告尚未重新生成')) {
-                        v.issues.push('[P1] 來源已變更，畫面報告尚未重新生成');
-                    }
+                    if (!v.issues.includes('[P1] 來源已變更，畫面報告尚未重新生成')) v.issues.push('[P1] 來源已變更，畫面報告尚未重新生成');
                 });
                 window.RFPReportState.fingerprint = fp;
             }
             renderFileLists();
+            renderSsotRows();
             refreshAuditAndBlindSpots();
             updateChecklistAndBadges();
             renderWorkflowButtons();
@@ -1717,6 +1985,7 @@
         });
         el.proposalContext.addEventListener('input', updateChecklistAndBadges);
         el.zdrConfirmCheck.addEventListener('change', updateChecklistAndBadges);
+        el.approverNameInput.addEventListener('input', () => { ssotApprovalMeta.approved_by = el.approverNameInput.value.trim(); });
 
         function renderSsotRows() {
             if (!ssotItems.length) {
@@ -1731,7 +2000,7 @@
                 box.innerHTML = `
                     <div class="flex items-center justify-between gap-2">
                         <input type="text" value="${escapeHtml(item.category)}" placeholder="基準項目名稱" class="ssot-cat font-bold text-slate-800 bg-transparent border-b border-transparent focus:border-blue-400 outline-none flex-grow text-xs">
-                        <button type="button" class="ssot-del text-slate-400 hover:text-red-500 text-[11px]" title="刪除此項"><i class="fa-solid fa-trash"></i></button>
+                        <button type="button" class="ssot-del text-slate-400 hover:text-red-500 text-[11px]"><i class="fa-solid fa-trash"></i></button>
                     </div>
                     <textarea rows="2" placeholder="基準內容（須逐字核對原檔）" class="ssot-val w-full p-1.5 bg-slate-50 border border-slate-200 rounded text-[11px] outline-none focus:bg-white focus:border-blue-400 resize-y">${escapeHtml(item.value)}</textarea>
                     <div class="flex items-center justify-between gap-2">
@@ -1744,7 +2013,19 @@
                 box.querySelector('.ssot-cat').oninput = e => { ssotItems[idx].category = e.target.value; };
                 box.querySelector('.ssot-val').oninput = e => { ssotItems[idx].value = e.target.value; updateChecklistAndBadges(); };
                 box.querySelector('.ssot-src').oninput = e => { ssotItems[idx].source = e.target.value; };
-                box.querySelector('.ssot-chk').onchange = e => { ssotItems[idx].verified = e.target.checked; renderSsotRows(); };
+                box.querySelector('.ssot-chk').onchange = e => {
+                    ssotItems[idx].verified = e.target.checked;
+                    if (ssotItems.every(x => x.verified && String(x.value || '').trim())) {
+                        ssotApprovalMeta = {
+                            approved_by: el.approverNameInput.value.trim() || '未具名覆核者',
+                            approved_at: new Date().toISOString(),
+                            source_fingerprint: window.RFPReportState.fingerprint
+                        };
+                    } else {
+                        ssotApprovalMeta.approved_at = null;
+                    }
+                    renderSsotRows();
+                };
                 box.querySelector('.ssot-del').onclick = () => { ssotItems.splice(idx, 1); renderSsotRows(); };
                 el.ssotRowsContainer.appendChild(box);
             });
@@ -1754,6 +2035,15 @@
         el.addSsotRowBtn.onclick = () => {
             ssotItems.push({ id: safeUUID(), category: '新增基準項目', value: '', source: '', verified: false });
             renderSsotRows();
+        };
+
+        // 內建 10 項正反回歸測試按鈕
+        el.runRegressionBtn.onclick = () => {
+            const results = RFPReportValidator.runRegressionSuite();
+            const passed = results.filter(r => r.pass).length;
+            const summary = `回歸測試結果：${passed} / ${results.length} 全數通過\n\n` +
+                results.map(r => `${r.pass ? '✅' : '❌'} ${r.name}\n   └ ${r.detail}`).join('\n');
+            showDialog(summary, passed === results.length ? 'info' : 'error');
         };
 
         function syncKeyUI() {
@@ -1788,9 +2078,7 @@
             el.thinkingLevelSelect.value = currentThinkingLevel;
             const isHydrogen = currentModel === 'gemini-4-hydrogen';
             el.thinkingLevelSelect.disabled = !isHydrogen;
-            document.getElementById('headerModelText').textContent = isHydrogen
-                ? `${currentModel} (${currentThinkingLevel})`
-                : currentModel;
+            document.getElementById('headerModelText').textContent = isHydrogen ? `${currentModel} (${currentThinkingLevel})` : currentModel;
             document.getElementById('chatModelText').textContent = currentModel;
             el.modelPricingHint.textContent = isHydrogen
                 ? '目前單價（估）：輸入 $1.50 / 1M｜輸出(含思考) $7.50 / 1M（已啟用 thinkingLevel 分級省錢）。'
@@ -1798,16 +2086,8 @@
         }
         syncModelAndThinkingUI();
 
-        el.modelSelect.onchange = () => {
-            currentModel = el.modelSelect.value;
-            localStorage.setItem('gemini_model', currentModel);
-            syncModelAndThinkingUI();
-        };
-        el.thinkingLevelSelect.onchange = () => {
-            currentThinkingLevel = el.thinkingLevelSelect.value;
-            localStorage.setItem('gemini_thinking_level', currentThinkingLevel);
-            syncModelAndThinkingUI();
-        };
+        el.modelSelect.onchange = () => { currentModel = el.modelSelect.value; localStorage.setItem('gemini_model', currentModel); syncModelAndThinkingUI(); };
+        el.thinkingLevelSelect.onchange = () => { currentThinkingLevel = el.thinkingLevelSelect.value; localStorage.setItem('gemini_thinking_level', currentThinkingLevel); syncModelAndThinkingUI(); };
 
         function resolveThinkingLevel(taskType) {
             if (currentModel !== 'gemini-4-hydrogen') return null;
@@ -1818,11 +2098,8 @@
         }
 
         function getModelRates(model) {
-            // 2026/12/31 前 gemini-3.8-flash 享半價優惠，2027/01/01 起與 gemini-4-hydrogen 同價
             const isPromoPeriod = new Date() < new Date('2027-01-01T00:00:00+08:00');
-            if (model === 'gemini-3.8-flash' && isPromoPeriod) {
-                return { inputPerM: 0.75, outputPerM: 3.75 };
-            }
+            if (model === 'gemini-3.8-flash' && isPromoPeriod) return { inputPerM: 0.75, outputPerM: 3.75 };
             return { inputPerM: 1.50, outputPerM: 7.50 };
         }
 
@@ -1861,13 +2138,13 @@
             return true;
         }
 
+        // 修復 V3.3 重複宣告 Bug：僅保留唯一且完整支援 thinkingLevel 與費用監控的 callGemini
         async function callGemini(payload, taskType = 'general') {
             const levelUsed = resolveThinkingLevel(taskType);
             const reqPayload = {
                 ...payload,
                 generationConfig: { ...(payload.generationConfig || {}) }
             };
-            // 僅於 gemini-4-hydrogen 套用 thinkingConfig.thinkingLevel（不使用 thinkingBudget / MINIMAL）
             if (currentModel === 'gemini-4-hydrogen' && levelUsed) {
                 reqPayload.generationConfig.thinkingConfig = { thinkingLevel: levelUsed };
             }
@@ -1888,21 +2165,6 @@
             return data;
         }
 
-        async function callGemini(payload) {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(currentModel)}:generateContent?key=${encodeURIComponent(currentApiKey)}`;
-            const res = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            if (!res.ok) {
-                let msg = res.statusText;
-                try { const j = await res.json(); if (j?.error?.message) msg = j.error.message; } catch (_) {}
-                throw new Error(`API 錯誤 (${res.status})：${msg}`);
-            }
-            return res.json();
-        }
-
         function extractReplyText(data) {
             const parts = data?.candidates?.[0]?.content?.parts || [];
             return parts.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text).join('');
@@ -1912,28 +2174,26 @@
             let txt = String(raw || '').replace(/```json/gi, '').replace(/```/g, '').trim();
             const firstObj = txt.indexOf('{'), firstArr = txt.indexOf('[');
             let s = -1, e = -1;
-            if (firstArr !== -1 && (firstObj === -1 || firstArr < firstObj)) {
-                s = firstArr; e = txt.lastIndexOf(']');
-            } else {
-                s = firstObj; e = txt.lastIndexOf('}');
-            }
+            if (firstArr !== -1 && (firstObj === -1 || firstArr < firstObj)) { s = firstArr; e = txt.lastIndexOf(']'); }
+            else { s = firstObj; e = txt.lastIndexOf('}'); }
             if (s !== -1 && e !== -1 && s <= e) txt = txt.substring(s, e + 1);
             try { return JSON.parse(txt); } catch (err) { return { is_fallback: true, raw_text: txt, parse_error: err.message }; }
         }
 
-        function collectImageParts(max = 8) {
-            if (!el.enableMultimodalPdf.checked) return [];
-            const out = [];
+        // EX02 修復：回傳影像 part 與可追溯的影像清冊 manifest
+        function collectImagePartsWithManifest(max = 8) {
+            if (!el.enableMultimodalPdf.checked) return { parts: [], manifest: [] };
+            const parts = [], manifest = [];
             for (const f of rfpFiles.filter(x => x.enabled)) {
                 for (const img of (f.evidenceRecord?.pageImages || [])) {
-                    if (out.length >= max) return out;
-                    out.push({ inline_data: { mime_type: img.mime_type, data: img.data } });
+                    if (parts.length >= max) return { parts, manifest };
+                    parts.push({ inline_data: { mime_type: img.mime_type, data: img.data } });
+                    manifest.push({ filename: img.filename, page: img.page });
                 }
             }
-            return out;
+            return { parts, manifest };
         }
 
-        // 16K 額度 + 精簡輸入：解決思考模型萃取 SSOT 被截斷的問題
         el.extractSsotBtn.onclick = async () => {
             if (isProcessing || !checkPreApiGuards()) return;
             isProcessing = true;
@@ -1941,7 +2201,8 @@
             setStatusBadge('正在萃取 SSOT 基準...', 'loading');
 
             const bundle = buildCompactEvidenceBundle(getActiveRfpRecords());
-            const prompt = `請從以下 RFP 資料萃取 8 項核心基準，嚴格輸出合法 JSON：{"items":[{"category":"項目名稱","value":"精簡且精確之基準內容（並列民國/西元、保留大於/合計/得不予接受/過半數等原字）","source":"檔名與頁碼"}]}。
+            const imgPack = collectImagePartsWithManifest(4);
+            const prompt = `今天是 ${getTodayStr()}。請從以下 RFP 資料萃取 8 項核心基準，嚴格輸出合法 JSON：{"items":[{"category":"項目名稱","value":"精簡且精確之基準內容（並列民國/西元、保留大於/合計/得不予接受/過半數/合法使用權/保固與保險分別期限等原字）","source":"檔名與頁碼"}]}。
 涵蓋：1.關鍵時程、2.預算與排除介面、3.保證金與付款條件、4.投標資格紅線、5.遞交文件規格、6.評選與決標規則、7.核心交付數量與空間/規格邊界、8.保固智財與保險精度。
 【RFP 資料】：
 ${bundle.compactText}`;
@@ -1949,7 +2210,7 @@ ${bundle.compactText}`;
             try {
                 const data = await callGemini({
                     system_instruction: { parts: [{ text: '你是極度嚴謹的採購法務稽核師，只輸出簡潔合法的 JSON 物件 {"items":[...]}，絕不篡改原文法務條件與比較子。' }] },
-                    contents: [{ parts: [{ text: prompt }, ...collectImageParts(4)] }],
+                    contents: [{ parts: [{ text: prompt }, ...imgPack.parts] }],
                     generationConfig: { temperature: 0.05, responseMimeType: 'application/json', maxOutputTokens: 16384 }
                 }, 'ssot');
                 const finishReason = data?.candidates?.[0]?.finishReason || 'UNKNOWN';
@@ -1967,9 +2228,10 @@ ${bundle.compactText}`;
                     source: String(it.source || ''),
                     verified: false
                 }));
+                ssotApprovalMeta.approved_at = null;
                 renderSsotRows();
-                setStatusBadge('SSOT 已萃取（待人工簽核）', 'warning');
-                showDialog('SSOT 基準已萃取完成！\n請逐條核對原檔頁碼並勾選「已核對原檔」以解鎖正式草稿狀態。', 'info');
+                setStatusBadge('SSOT 已萃取（待人工核對）', 'warning');
+                showDialog('SSOT 基準已萃取完成！\n請填寫覆核人姓名、逐條核對原檔頁碼並勾選「已核對原檔」。', 'info');
             } catch (err) {
                 setStatusBadge('SSOT 萃取失敗', 'error');
                 showDialog('萃取 SSOT 失敗：\n' + err.message, 'error');
@@ -1981,15 +2243,15 @@ ${bundle.compactText}`;
 
         const workflows = [
             { id: 1, title: "1. 戰情摘要 (事實與條件導向)", icon: "fa-crosshairs", prompt: "依據 RFP 產出戰情摘要。保留所有適用條件、例外、保證金移充方向與期限（並列民國與西元）。嚴禁篡改高度、面積或預算邊界原文。" },
-            { id: 2, title: "2. 評選反向工程與權重", icon: "fa-scale-balanced", prompt: "解析評選標準，保留配分階層與不合格程序原文（區分過半數與半數以上），不可承諾滿分或必得分。" },
-            { id: 3, title: "3. Risk & Gap 分析", icon: "fa-triangle-exclamation", prompt: "比對 RFP 需求與我方能力。無我方證明檔案時一律列為「待驗證／待補證據」。嚴守原文法務字眼（如得不予接受）。" },
-            { id: 4, title: "4. Win Theme 勝選主軸", icon: "fa-flag-checkered", prompt: "運用六步策略框架：客戶要求→買方價值→我方證據→交付方法→成本代價→待驗證條件。嚴禁虛構勝率或無證據競品弱點。" },
-            { id: 5, title: "5. 提案大綱與 WBS", icon: "fa-list-ol", prompt: "擬定簡報大綱與 WBS。個別職稱與簡報配時列為內部建議（is_assumption: true）；區分提案商與外部顧問分工；嚴核連字號區間數量。" },
-            { id: 6, title: "6. 合規矩陣 (Compliance)", icon: "fa-table-list", prompt: "建立合規矩陣，嚴格保留所有比較子（大於/超過/>=/小於）與法務原字（保險正本或繳費證明、合計金額、品牌與產地分開判讀）。" },
-            { id: 7, title: "7. 報價、商業模型與清單／公式稽核", icon: "fa-file-invoice-dollar", prompt: "盤點報價、現金流、預算排除項與整合介面邊界；並彙整 Excel 公式或清單異常盤點結果。" },
-            { id: 8, title: "8. 澄清問題過濾 (Q&A)", icon: "fa-clipboard-question", prompt: "草擬業主澄清問題清單。過濾掉民國／西元一致的假矛盾，聚焦預算介面、交付名單、場地機電、規格比較基準與釋疑起算日。" },
-            { id: 9, title: "9. 封裝與遞交 Check-list", icon: "fa-box-open", prompt: "整理遞交清單，複核紙本/電子檔份數、影本與用印規定、押標金票據抬頭與移充方向。" },
-            { id: 10, title: "10. 紅軍審查 (Red Team Review)", icon: "fa-mask", prompt: "擔任紅軍審查員，指出提案中與 RFP 衝突之處、規格降階、過度承諾與缺乏證據的漏洞。" },
+            { id: 2, title: "2. 評選反向工程與權重", icon: "fa-scale-balanced", prompt: "解析評選標準，保留配分階層與不合格程序原文（區分過半數與半數以上），不可承諾滿分或必得分。若提出簡報時間建議，須明分內容與緩衝分鐘數且不可重複計時。" },
+            { id: 3, title: "3. Risk & Gap 分析", icon: "fa-triangle-exclamation", prompt: "比對 RFP 需求與我方能力。無我方證明檔案時一律列為「待驗證／待補證據」。嚴守原文法務字眼（如得不予接受），區分保固免費維護與免費諮詢期間。" },
+            { id: 4, title: "4. Win Theme 勝選主軸", icon: "fa-flag-checkered", prompt: "運用六步策略框架：客戶要求→買方價值→我方證據→交付方法→成本代價→待驗證條件。嚴禁虛構勝率、將合法使用權強化為買斷，或將無證據實績當成已確認。" },
+            { id: 5, title: "5. 提案大綱與 WBS", icon: "fa-list-ol", prompt: "擬定簡報大綱與 WBS。個別職稱與簡報配時列為內部建議（is_assumption: true）；區分提案商與外部顧問分工；不可將 2 式提案擴寫為 2 式實體製作；不可把 2 年保固誤接至工程綜合保險；簡報緩衝只能計一次。" },
+            { id: 6, title: "6. 合規矩陣 (Compliance)", icon: "fa-table-list", prompt: "建立合規矩陣，嚴格保留所有嚴格比較子（大於/超過/小於）與含等於比較子（>=/<=）之差異，以及法務原字（保險正本或繳費證明、合計金額、品牌與產地分開判讀）。" },
+            { id: 7, title: "7. 報價、商業模型與清單／公式稽核", icon: "fa-file-invoice-dollar", prompt: "盤點報價、現金流、調價例外條件（先依約定方式，未約定始依同比率）、預算排除項與待確認責任介面；完整引用程式盤點之 Excel 尺寸分類統計（全資料空白、實體缺漏、待定另列），不可自行改寫數字。" },
+            { id: 8, title: "8. 澄清問題過濾 (Q&A)", icon: "fa-clipboard-question", prompt: "草擬業主澄清問題清單。過濾掉民國／西元一致與歷史沿革的假矛盾；不將大於4K自行推論成必買8K；聚焦預算介面、交付名單、場地機電、規格比較基準與釋疑起算日。" },
+            { id: 9, title: "9. 封裝與遞交 Check-list", icon: "fa-box-open", prompt: "整理遞交清單，嚴格區分「官方明文要求」、「建議備查」與「原文未規定」（勿把光碟/隨身碟或無須用印當作官方明文）；複核份數、票據抬頭與押標金移充履保金方向。" },
+            { id: 10, title: "10. 紅軍審查 (Red Team Review)", icon: "fa-mask", prompt: "擔任紅軍審查員，指出提案中與 RFP 衝突之處、規格降階、保固與保險混寫、買斷過度強化、過度承諾與缺乏證據的漏洞。" },
             { id: 11, title: "11. 評委模擬審查 (Mock Evaluation)", icon: "fa-gavel", prompt: "模擬官方評委依評分標準檢視提案。無我方證據時必須標明「無法評估／待補佐證」，絕不預測勝率。" }
         ];
 
@@ -2002,7 +2264,7 @@ ${bundle.compactText}`;
                 const cached = window.RFPReportState.reportCache[wf.id];
                 let dot = '<span class="w-2 h-2 rounded-full bg-slate-200 shrink-0"></span>';
                 if (cached) {
-                    if (cached.status === 'CHECKS_PASSED' && cached.ssot_signed_off) dot = '<span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>';
+                    if (cached.status === 'CHECKS_PASSED' && isSsotSignedOff()) dot = '<span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>';
                     else if (cached.status === 'FORMAT_ERROR') dot = '<span class="w-2 h-2 rounded-full bg-red-500 shrink-0"></span>';
                     else dot = '<span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>';
                 }
@@ -2026,20 +2288,43 @@ ${bundle.compactText}`;
             });
         }
 
+        // EX01 & EX02 修復：四層簽核狀態清楚分離 + 多模態影像輸入清冊
         function renderValidationBanner(v) {
-            const signed = Boolean(v.ssot_signed_off);
+            const ssotOk = isSsotSignedOff();
             const noIssues = v.status === 'CHECKS_PASSED' && (!v.issues || !v.issues.length);
+            const imgList = Array.isArray(v.multimodal_image_manifest) ? v.multimodal_image_manifest : [];
+            const imgDesc = imgList.length
+                ? `已提供 ${imgList.length} 頁影像輸入（${imgList.map(m => `${m.filename} P.${m.page}`).join('、')}）— 尚未完成圖面人工核准`
+                : '本次未送出影像輸入（純文字模式）';
 
-            let topBanner = '';
-            if (!signed) {
-                topBanner = `
-                <div class="mb-4 p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-xs leading-relaxed">
-                    <div class="font-bold flex items-center gap-2 text-red-700 mb-1">
-                        <i class="fa-solid fa-lock"></i> 未簽核初稿 (UNVERIFIED_DRAFT) — 禁止直接對外報價或送件
+            const lifecycleBar = `
+                <div class="mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] space-y-2">
+                    <div class="font-bold text-slate-800 flex items-center justify-between flex-wrap gap-2">
+                        <span><i class="fa-solid fa-layer-group text-blue-600 mr-1"></i>四層覆核生命週期狀態（CHECKS_PASSED 不等於全文人工定稿）</span>
+                        <span class="text-[10px] text-slate-500">V3.4｜${escapeHtml(v.generated_at ? new Date(v.generated_at).toLocaleString() : '')}</span>
                     </div>
-                    請至左側「2.基準簽核」分頁，逐條核對原檔並勾選全部 SSOT 基準後，再重新檢視或匯出。
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        <div class="px-2 py-1.5 rounded border ${noIssues ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}">
+                            <div class="text-[10px] opacity-75">1. 程式檢查</div>
+                            <div class="font-bold">${escapeHtml(v.status)}</div>
+                        </div>
+                        <div class="px-2 py-1.5 rounded border ${ssotOk ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'}">
+                            <div class="text-[10px] opacity-75">2. SSOT 基準核對</div>
+                            <div class="font-bold">${ssotOk ? `已核對 (${escapeHtml(ssotApprovalMeta.approved_by || '人工')})` : '未完成核對'}</div>
+                        </div>
+                        <div class="px-2 py-1.5 rounded border bg-amber-50 border-amber-200 text-amber-900">
+                            <div class="text-[10px] opacity-75">3. 全文人工覆核</div>
+                            <div class="font-bold">尚未覆核 (須人工逐條審)</div>
+                        </div>
+                        <div class="px-2 py-1.5 rounded border bg-slate-100 border-slate-300 text-slate-700">
+                            <div class="text-[10px] opacity-75">4. 對外發行狀態</div>
+                            <div class="font-bold">內部工作稿 (禁直接送件)</div>
+                        </div>
+                    </div>
+                    <div class="text-[10.5px] text-slate-600">
+                        <i class="fa-regular fa-images text-blue-500 mr-1"></i><b>影像輸入追溯：</b>${escapeHtml(imgDesc)}
+                    </div>
                 </div>`;
-            }
 
             const boxCls = noIssues ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-300 text-amber-950';
             const issuesHtml = (v.issues && v.issues.length)
@@ -2050,15 +2335,14 @@ ${bundle.compactText}`;
                         : '<span class="inline-block px-1.5 mr-1.5 rounded bg-amber-600 text-white text-[10px] font-bold">P1</span>';
                     return `<li>${tag}${escapeHtml(i.replace(/^\[P[01]\]\s*/, ''))}</li>`;
                 }).join('')}</ul>`
-                : '<p class="mt-1 text-xs text-emerald-800">程式化證據 ID、動態連字號／比較子／合計金額與法務語意檢查皆通過（仍須搭配人工語意覆核）。</p>';
+                : '<p class="mt-1 text-xs text-emerald-800">程式化證據 ID、否定句感知法務規則與動態規格比對皆通過。</p>';
 
-            return topBanner + `
-                <div class="mb-5 p-4 rounded-xl border ${boxCls}">
-                    <div class="flex flex-wrap items-center justify-between gap-2 font-bold text-xs">
-                        <span><i class="fa-solid ${noIssues ? 'fa-shield-check text-emerald-600' : 'fa-triangle-exclamation text-amber-600'} mr-1.5"></i>程式稽核狀態：${escapeHtml(v.status)}</span>
-                        <span class="text-[10px] font-normal opacity-80">多模態圖說：${v.multimodal_images_sent || 0} 頁</span>
+            return lifecycleBar + `
+                <div class="mb-5 p-3.5 rounded-xl border ${boxCls}">
+                    <div class="font-bold text-xs">
+                        <i class="fa-solid ${noIssues ? 'fa-shield-check text-emerald-600' : 'fa-triangle-exclamation text-amber-600'} mr-1.5"></i>程式檢查明細
                     </div>
-                    <p class="text-[11px] opacity-80 mt-1">${escapeHtml(v.scope || '')}</p>
+                    <p class="text-[11px] opacity-80 mt-0.5">${escapeHtml(v.scope || '')}</p>
                     ${issuesHtml}
                 </div>`;
         }
@@ -2097,14 +2381,14 @@ ${bundle.compactText}`;
                     <h2 class="text-sm font-bold text-slate-900 mb-2">${escapeHtml(sec.heading || '分析區塊')}</h2>
                     <div class="flex flex-wrap gap-1.5 mb-2">
                         <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${loc && loc !== '來源定位未完成' ? 'bg-purple-100 text-purple-800' : 'bg-red-100 text-red-700'}">
-                            <i class="fa-solid fa-location-dot"></i> ${escapeHtml(loc.length > 55 ? loc.slice(0, 55) + '…' : (loc || '定位未完成'))}
+                            <i class="fa-solid fa-location-dot"></i> ${escapeHtml(loc.length > 65 ? loc.slice(0, 65) + '…' : (loc || '定位未完成'))}
                         </span>
                         ${sec.is_assumption ? '<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">內部建議／非官方強制</span>' : ''}
                     </div>`;
 
                 if (quote && !sec.is_assumption) {
                     html += `<details class="mb-3 bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-1.5 text-[11px] text-emerald-900">
-                        <summary class="cursor-pointer font-semibold select-none">展開完整來源定位與原文引述</summary>
+                        <summary class="cursor-pointer font-semibold select-none">展開完整來源定位與原文引述（匯出時將自動集中至附錄）</summary>
                         <div class="mt-2 pt-2 border-t border-emerald-200 space-y-1">
                             <div><b>完整定位：</b>${escapeHtml(loc)}</div>
                             <pre class="font-mono text-[10.5px] bg-white p-2 rounded border border-emerald-100 whitespace-pre-wrap max-h-40 overflow-y-auto">${escapeHtml(quote)}</pre>
@@ -2117,8 +2401,7 @@ ${bundle.compactText}`;
                 }
 
                 if (sec.content) {
-                    const md = typeof marked !== 'undefined' ? marked.parse(String(sec.content)) : `<p>${escapeHtml(sec.content)}</p>`;
-                    html += `<div class="markdown-body mb-3">${md}</div>`;
+                    html += `<div class="markdown-body mb-3">${renderSafeMarkdown(sec.content)}</div>`;
                 }
 
                 if (Array.isArray(sec.table) && sec.table.length && typeof sec.table[0] === 'object') {
@@ -2150,12 +2433,12 @@ ${bundle.compactText}`;
                 setStatusBadge('格式異常', 'error');
             } else {
                 el.resultContent.innerHTML = renderValidationBanner(v) + renderReportHtml(v.report);
-                if (!v.ssot_signed_off) setStatusBadge('未簽核初稿', 'warning');
+                if (!v.ssot_signed_off) setStatusBadge('未簽核工作稿', 'warning');
                 else if (v.issues?.length) setStatusBadge(`待覆核 (${v.issues.length}項)`, 'warning');
-                else setStatusBadge('程式檢查通過', 'success');
+                else setStatusBadge('程式檢查通過 (仍須人工審)', 'success');
             }
 
-            [el.regenBtn, el.copyBtn, el.exportWordBtn].forEach(b => { b.classList.remove('hidden'); b.classList.add('flex'); });
+            [el.regenBtn, el.copyBtn, el.exportHtmlBtn, el.exportWordBtn].forEach(b => { b.classList.remove('hidden'); b.classList.add('flex'); });
             renderWorkflowButtons();
         }
 
@@ -2176,9 +2459,10 @@ ${bundle.compactText}`;
             el.loadingState.classList.remove('hidden');
             el.loadingTitle.textContent = `正在執行「${workflow.title}」...`;
             const wfLevel = resolveThinkingLevel(`workflow_${workflow.id}`);
-            el.loadingSubtext.textContent = `模型：${currentModel}${wfLevel ? `（思考層級：${wfLevel}）` : ''}｜短碼映射已啟用（32K 防截斷）`;
+            el.loadingSubtext.textContent = `模型：${currentModel}${wfLevel ? `（思考層級：${wfLevel}）` : ''}｜唯一短碼映射已啟用`;
+
             const ssotBlock = ssotItems.length
-                ? ssotItems.map((it, i) => `${i + 1}. [${it.category}] ${it.value} (來源: ${it.source || '未填'}｜人工簽核: ${it.verified ? '已核對' : '未核對'})`).join('\n')
+                ? ssotItems.map((it, i) => `${i + 1}. [${it.category}] ${it.value} (來源: ${it.source || '未填'}｜人工核對: ${it.verified ? '已核對' : '未核對'})`).join('\n')
                 : '';
 
             const bundle = buildCompactEvidenceBundle(records);
@@ -2186,20 +2470,19 @@ ${bundle.compactText}`;
 
             let prompt = `${workflow.prompt}\n\n【專案角色】\n具名投標方：${el.ourEntityInput.value.trim() || '未指定'}\n外部顧問角色：${el.advisorRoleInput.value.trim() || '未指定'}\n競爭對手：${el.competitorInput.value.trim() || '未指定'}`;
             if (ssotBlock) prompt += `\n\n【已鎖定之 SSOT 基準】\n${ssotBlock}`;
-            prompt += `\n\n【RFP 事實庫（請直接引用方括號內的短代碼 ID，如 F1-P1）】\n${bundle.compactText}`;
+            prompt += `\n\n【RFP 事實庫（請直接引用方括號內的短代碼 ID，如 F1-P1、F5-S1-R4）】\n${bundle.compactText}`;
             prompt += `\n\n【我方提案與能力證明】\n${propText || '(尚未提供，凡涉及我方實績資格一律標示「待驗證／待補證據」)'}`;
             const findings = records.flatMap(r => r.evidence.audit_findings || []);
             if (findings.length) {
-                prompt += `\n\n【程式盤點異常】\n${findings.map(f => `- ${f.reason}`).join('\n')}`;
+                prompt += `\n\n【程式確認之 Excel 精準盤點（必須原樣遵循口徑與數字，不可自行改寫）】\n${findings.map(f => `- ${f.reason}`).join('\n')}`;
             }
 
-            const imgParts = collectImageParts(8);
+            const imgPack = collectImagePartsWithManifest(8);
 
             try {
-                // 拉高至 32768，給予思考型模型充裕的思考＋輸出空間
                 const resData = await callGemini({
-                    system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-                    contents: [{ parts: [{ text: prompt }, ...imgParts] }],
+                    system_instruction: { parts: [{ text: buildSystemPrompt() }] },
+                    contents: [{ parts: [{ text: prompt }, ...imgPack.parts] }],
                     generationConfig: { temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 32768 }
                 }, `workflow_${workflow.id}`);
                 const finishReason = resData?.candidates?.[0]?.finishReason || 'UNKNOWN';
@@ -2209,11 +2492,12 @@ ${bundle.compactText}`;
 
                 if (!validFmt(parsed) || finishReason === 'MAX_TOKENS') {
                     const failObj = {
-                        status: 'FORMAT_ERROR', app_version: '3.3', workflow_id: workflow.id,
+                        status: 'FORMAT_ERROR', app_version: '3.4', workflow_id: workflow.id,
                         run_id: safeUUID(), generated_at: new Date().toISOString(),
                         issues: [`[P0] AI 回覆截斷或 JSON 格式異常 (finishReason: ${finishReason})`],
                         diagnostic: { finishReason, parseError: parsed?.parse_error || null, usage: resData?.usageMetadata || null },
                         ssot_signed_off: isSsotSignedOff(),
+                        multimodal_image_manifest: imgPack.manifest,
                         report: { is_fallback: true, raw_text: rawText }
                     };
                     window.RFPReportState.reportCache[workflow.id] = failObj;
@@ -2221,13 +2505,12 @@ ${bundle.compactText}`;
                     return;
                 }
 
-                // 無損將短代碼 (F1-P1) 還原為完整 SHA-256 evidence_id
                 parsed = expandShortIdsInReport(parsed, bundle.shortToFull);
 
                 const samsung = records.some(r => r.evidence.sha256 === RFPEvidenceAudit.BASELINE);
                 if (workflow.id === 7 && findings.length) {
                     parsed.sections.push({
-                        heading: '程式確認之 Excel 結構與異常盤點',
+                        heading: '程式確認之 Excel 結構與分類盤點',
                         alert_type: 'finance',
                         content: findings.map(f => `- ${f.reason}`).join('\n'),
                         evidence_ids: [...new Set(findings.map(f => f.evidence_id).filter(Boolean))],
@@ -2255,11 +2538,12 @@ ${bundle.compactText}`;
 
                 validation.workflow_id = workflow.id;
                 validation.source_hashes = records.map(r => r.evidence.sha256);
-                validation.app_version = '3.3';
+                validation.app_version = '3.4';
                 validation.run_id = safeUUID();
                 validation.generated_at = new Date().toISOString();
-                validation.multimodal_images_sent = imgParts.length;
+                validation.multimodal_image_manifest = imgPack.manifest;
                 validation.ssot_signed_off = isSsotSignedOff();
+                validation.ssot_approval_meta = { ...ssotApprovalMeta };
 
                 if (!validation.issues.length) {
                     window.RFPReportState.history.push(...validation.claims.map(c => ({ ...c, workflow_id: workflow.id })));
@@ -2292,17 +2576,116 @@ ${bundle.compactText}`;
             showDialog('已複製報告純文字內容。', 'info');
         };
 
+        // EX01–EX04 修復：乾淨獨立 CSS 匯出 + 附錄集中證據（不重複塞整頁原文）+ 明確四層簽核表頭
+        function buildCleanExportDocument(v, forWord = false) {
+            const data = v.report || {};
+            const ssotOk = isSsotSignedOff();
+            const title = (data.report_title || 'RFP分析報告').trim().replace(/[\\/:*?"<>|]/g, '-');
+            const imgList = Array.isArray(v.multimodal_image_manifest) ? v.multimodal_image_manifest : [];
+            const records = getActiveRfpRecords();
+            const cellIndex = new Map();
+            records.forEach(r => (r.evidence.cells || []).forEach(c => cellIndex.set(c.evidence_id, c)));
+
+            const appendixMap = new Map();
+            let bodySectionsHtml = '';
+            (data.sections || []).forEach((sec, idx) => {
+                const refKeys = [];
+                if (!sec.is_assumption && Array.isArray(sec.evidence_ids)) {
+                    sec.evidence_ids.forEach(id => {
+                        const c = cellIndex.get(id);
+                        if (!c) return;
+                        const loc = c.page_number ? `${c.filename} 第${c.page_number}頁`
+                            : c.paragraph_number ? `${c.filename} 第${c.paragraph_number}段`
+                            : c.row_number ? `${c.sheet_name} 第${c.row_number}列`
+                            : `${c.sheet_name}!${c.cell_address}`;
+                        if (!appendixMap.has(id)) {
+                            appendixMap.set(id, { num: appendixMap.size + 1, loc, text: c.original_formula || String(c.raw_value ?? c.cached_value ?? '') });
+                        }
+                        refKeys.push(`[證據#${appendixMap.get(id).num}: ${loc}]`);
+                    });
+                }
+
+                let tblHtml = '';
+                if (Array.isArray(sec.table) && sec.table.length && typeof sec.table[0] === 'object') {
+                    const headers = Object.keys(sec.table[0]);
+                    tblHtml = `<table><thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody>${sec.table.map(r => `<tr>${headers.map(h => `<td>${escapeHtml(r?.[h] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+                }
+
+                bodySectionsHtml += `
+                <div class="section">
+                    <h2>${idx + 1}. ${escapeHtml(sec.heading || '分析區塊')} ${sec.is_assumption ? '<span class="tag-warn">內部建議</span>' : ''}</h2>
+                    <div class="meta-loc"><b>來源定位：</b>${escapeHtml(refKeys.join('；') || (sec.is_assumption ? '內部建議／策略假設' : '來源定位未完成'))}</div>
+                    ${sec.conditions ? `<div class="cond-box"><b>適用條件與例外：</b>${escapeHtml(sec.conditions)}</div>` : ''}
+                    <div class="content">${renderSafeMarkdown(sec.content || '')}</div>
+                    ${tblHtml}
+                </div>`;
+            });
+
+            let appendixHtml = '<div class="appendix"><h2>附錄：去重來源證據對照表</h2>';
+            if (!appendixMap.size) {
+                appendixHtml += '<p>本報告無引述外部證據 ID。</p>';
+            } else {
+                appendixMap.forEach(item => {
+                    appendixHtml += `<div class="app-item"><div class="app-title">[證據#${item.num}] ${escapeHtml(item.loc)}</div><pre>${escapeHtml(item.text)}</pre></div>`;
+                });
+            }
+            appendixHtml += '</div>';
+
+            const auditHeader = `
+            <div class="audit-banner">
+                <h3>內部工作草稿 — 四層覆核狀態紀錄（禁止直接作為對外投標定稿）</h3>
+                <table>
+                    <tr><th style="width:22%">1. 程式檢查 (program_check)</th><td>${escapeHtml(v.status)}（異常數：${(v.issues || []).length}）</td></tr>
+                    <tr><th>2. SSOT 基準核對 (ssot_approval)</th><td>${ssotOk ? `已核對｜覆核人：${escapeHtml(ssotApprovalMeta.approved_by || '未具名')}｜時間：${escapeHtml(ssotApprovalMeta.approved_at || '')}` : '尚未完成人工核對'}</td></tr>
+                    <tr><th>3. 全文人工覆核 (document_review)</th><td>尚未完成（程式檢查不代表全文語意無誤）</td></tr>
+                    <tr><th>4. 對外發行 (external_release)</th><td>鎖定為內部工作草稿（正式對外前請另存為標準 DOCX 並逐頁核對）</td></tr>
+                    <tr><th>影像輸入清冊</th><td>${imgList.length ? escapeHtml(imgList.map(m => `${m.filename} P.${m.page}`).join('、')) : '無影像輸入'}</td></tr>
+                    <tr><th>匯出版本與時間</th><td>V3.4｜${escapeHtml(new Date().toLocaleString())}｜來源雜湊：${escapeHtml((v.source_hashes || []).map(h => h.slice(0, 10)).join(', '))}</td></tr>
+                </table>
+                ${(v.issues && v.issues.length) ? `<div class="issues"><b>程式檢出待覆核事項：</b><ul>${v.issues.map(i => `<li>${escapeHtml(i)}</li>`).join('')}</ul></div>` : ''}
+            </div>`;
+
+            const nsAttr = forWord ? `xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'` : '';
+            const html = `<!DOCTYPE html><html ${nsAttr}><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
+            <style>
+                body{font-family:'微軟正黑體','Noto Sans TC',sans-serif;line-height:1.65;color:#1e293b;max-width:960px;margin:24px auto;padding:0 16px;font-size:13px;}
+                h1{font-size:22px;color:#0f172a;border-bottom:2px solid #1e293b;padding-bottom:8px;}
+                h2{font-size:16px;color:#1e3a8a;margin-top:20px;margin-bottom:8px;}
+                h3{font-size:14px;margin:0 0 8px 0;color:#991b1b;}
+                table{border-collapse:collapse;width:100%;margin:10px 0;}
+                th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;vertical-align:top;font-size:12px;}
+                th{background:#f1f5f9;font-weight:bold;}
+                .audit-banner{border:2px solid #b45309;background:#fffbeb;padding:12px;margin-bottom:20px;}
+                .section{border:1px solid #e2e8f0;padding:12px;margin-bottom:14px;}
+                .meta-loc{font-size:11px;color:#6b21a8;margin-bottom:6px;}
+                .cond-box{background:#f8fafc;border-left:3px solid #64748b;padding:8px;font-size:12px;margin:8px 0;}
+                .tag-warn{background:#fef3c7;color:#92400e;font-size:11px;padding:2px 6px;border:1px solid #fcd34d;margin-left:6px;}
+                .appendix{margin-top:28px;border-top:2px dashed #94a3b8;padding-top:14px;}
+                .app-item{margin-bottom:12px;border:1px solid #e2e8f0;padding:8px;}
+                .app-title{font-weight:bold;font-size:12px;color:#065f46;margin-bottom:4px;}
+                pre{white-space:pre-wrap;word-break:break-word;font-family:Consolas,monospace;font-size:11px;background:#f8fafc;padding:6px;margin:0;}
+            </style></head><body>
+            ${auditHeader}
+            <h1>${escapeHtml(title)}</h1>
+            ${data.summary ? `<p><b>執行摘要：</b>${escapeHtml(data.summary)}</p>` : ''}
+            ${bodySectionsHtml}
+            ${appendixHtml}
+            </body></html>`;
+            return { title, html, ssotOk };
+        }
+
+        el.exportHtmlBtn.onclick = () => {
+            const v = window.RFPReportState.visibleReport;
+            if (!v || el.resultContent.classList.contains('hidden')) return;
+            const { title, html, ssotOk } = buildCleanExportDocument(v, false);
+            downloadFile(`${title}${ssotOk ? '_SSOT已核對_內部工作稿' : '_未核對初稿'}.html`, html, 'text/html;charset=utf-8');
+        };
+
         el.exportWordBtn.onclick = () => {
             const v = window.RFPReportState.visibleReport;
             if (!v || el.resultContent.classList.contains('hidden')) return;
-            const unverified = !isSsotSignedOff() || v.status !== 'CHECKS_PASSED' || (v.issues?.length > 0);
-            const notice = `<div style="border:2px solid ${unverified ? '#dc2626' : '#059669'};background:${unverified ? '#fef2f2' : '#ecfdf5'};padding:12px;margin-bottom:16px;">
-                <h2 style="margin:0 0 6px 0;color:${unverified ? '#b91c1c' : '#047857'};">${unverified ? '未簽核／待覆核初稿（禁止直接對外報價或送件）' : 'SSOT 已簽核與程式檢查草稿（對外前請另存為標準 DOCX 覆核）'}</h2>
-                <p style="margin:0;font-size:12px;">匯出時間：${new Date().toLocaleString()}｜系統版本：V3.3 雙模型省錢版</p>
-            </div>`;
-            const title = (document.querySelector('#resultContent h1')?.textContent || 'RFP分析報告').trim().replace(/[\\/:*?"<>|]/g, '-');
-            const html = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'><head><meta charset='utf-8'><title>${escapeHtml(title)}</title><style>body{font-family:'微軟正黑體',sans-serif;line-height:1.6;color:#1e293b}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #cbd5e1;padding:6px 8px;font-size:12px;text-align:left;vertical-align:top}th{background:#f8fafc}</style></head><body>${notice}${el.resultContent.innerHTML}</body></html>`;
-            downloadFile(`${title}${unverified ? '_未簽核初稿' : '_已簽核草稿'}.doc`, '\ufeff' + html, 'application/msword');
+            const { title, html, ssotOk } = buildCleanExportDocument(v, true);
+            downloadFile(`${title}${ssotOk ? '_SSOT已核對_內部工作稿' : '_未核對初稿'}.doc`, '\ufeff' + html, 'application/msword');
         };
 
         el.dlEvidenceBtn.onclick = () => downloadFile('extracted_evidence.json', JSON.stringify(auditResults.map(r => r.evidence), null, 2), 'application/json');
@@ -2311,7 +2694,7 @@ ${bundle.compactText}`;
 
         function serializeWorkspace() {
             return JSON.stringify({
-                version: '3.3',
+                version: '3.4',
                 projectName: currentProjectName,
                 savedAt: new Date().toISOString(),
                 rfpText: el.rfpContext.value,
@@ -2320,6 +2703,7 @@ ${bundle.compactText}`;
                 advisorRole: el.advisorRoleInput.value,
                 competitor: el.competitorInput.value,
                 ssotItems,
+                ssotApprovalMeta,
                 reportCache: window.RFPReportState.reportCache,
                 rfpFiles: rfpFiles.map(f => ({
                     name: f.name, text: f.text, enabled: f.enabled,
@@ -2340,12 +2724,18 @@ ${bundle.compactText}`;
                 el.advisorRoleInput.value = d.advisorRole || '';
                 el.competitorInput.value = d.competitor || '';
                 ssotItems = Array.isArray(d.ssotItems) ? d.ssotItems : [];
+                ssotApprovalMeta = d.ssotApprovalMeta || { approved_by: '', approved_at: null, source_fingerprint: '' };
+                el.approverNameInput.value = ssotApprovalMeta.approved_by || '';
                 rfpFiles = Array.isArray(d.rfpFiles) ? d.rfpFiles : [];
                 proposalFiles = Array.isArray(d.proposalFiles) ? d.proposalFiles : [];
                 window.RFPReportState.reportCache = d.reportCache || {};
                 manualRecord = el.rfpContext.value.trim() ? await buildTextRecord('手動貼上RFP條文.txt', el.rfpContext.value.trim()) : null;
+                window.RFPReportState.fingerprint = el.rfpContext.value + '|' + rfpFiles.filter(f => f.enabled).map(f => f.evidenceRecord?.evidence?.sha256 || f.name).join('|');
+                renderFileLists();
                 renderSsotRows();
-                onSourceChanged();
+                refreshAuditAndBlindSpots();
+                updateChecklistAndBadges();
+                renderWorkflowButtons();
                 showDialog(`已成功載入專案「${currentProjectName}」。`, 'info');
             } catch (e) {
                 showDialog('載入專案失敗，檔案格式不正確。', 'error');
@@ -2370,12 +2760,14 @@ ${bundle.compactText}`;
                 el.currentProjectDisplay.textContent = currentProjectName;
                 el.quickSaveBtn.classList.add('hidden');
                 rfpFiles = []; proposalFiles = []; ssotItems = []; manualRecord = null;
+                ssotApprovalMeta = { approved_by: '', approved_at: null, source_fingerprint: '' };
+                el.approverNameInput.value = '';
                 el.rfpContext.value = ''; el.proposalContext.value = '';
                 el.ourEntityInput.value = ''; el.advisorRoleInput.value = ''; el.competitorInput.value = '';
                 window.RFPReportState.reportCache = {}; window.RFPReportState.visibleReport = null; window.RFPReportState.history = [];
                 activeWorkflowId = null;
                 el.resultContent.innerHTML = ''; el.resultContent.classList.add('hidden'); el.emptyState.classList.remove('hidden');
-                [el.regenBtn, el.copyBtn, el.exportWordBtn].forEach(b => b.classList.add('hidden'));
+                [el.regenBtn, el.copyBtn, el.exportHtmlBtn, el.exportWordBtn].forEach(b => b.classList.add('hidden'));
                 setStatusBadge('等待指令', 'idle');
                 renderSsotRows();
                 onSourceChanged();
@@ -2516,7 +2908,7 @@ ${bundle.compactText}`;
         function renderChat() {
             chatMessages.innerHTML = chatHistory.map(m => {
                 const isUser = m.role === 'user';
-                const body = isUser ? escapeHtml(m.parts[0].text) : (typeof marked !== 'undefined' ? marked.parse(m.parts[0].text) : escapeHtml(m.parts[0].text));
+                const body = isUser ? escapeHtml(m.parts[0].text) : renderSafeMarkdown(m.parts[0].text);
                 return `<div class="flex ${isUser ? 'justify-end' : 'justify-start'}"><div class="max-w-[85%] px-3 py-2 rounded-xl shadow-sm ${isUser ? 'bg-blue-600 text-white' : 'bg-white border border-slate-200 text-slate-700 markdown-body'}">${body}</div></div>`;
             }).join('');
             chatMessages.scrollTop = chatMessages.scrollHeight;
@@ -2532,7 +2924,7 @@ ${bundle.compactText}`;
             renderChat();
             try {
                 const bundle = buildCompactEvidenceBundle(getActiveRfpRecords());
-                const ctx = `【SSOT 基準】\n${ssotItems.map(x => `${x.category}: ${x.value}`).join('\n')}\n【RFP 來源】\n${bundle.compactText.slice(0, 60000)}`;
+                const ctx = `【今日日期】${getTodayStr()}\n【SSOT 基準】\n${ssotItems.map(x => `${x.category}: ${x.value}`).join('\n')}\n【RFP 來源】\n${bundle.compactText.slice(0, 60000)}`;
                 const data = await callGemini({
                     system_instruction: { parts: [{ text: '你是 TONY 顧問，請以專業繁體中文回答，嚴守法務原字精度，不捏造數據。' }] },
                     contents: [...chatHistory.slice(0, -1), { role: 'user', parts: [{ text: ctx + '\n\n問題：' + q }] }],
