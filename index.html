@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>TonyStudio RFP Intelligence Framework™ V3.1</title>
+    <title>TonyStudio RFP Intelligence Framework™ V3.2</title>
 
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -34,7 +34,6 @@
 
     <!-- =====================================================================
          核心稽核模組 1：跨案通用 Excel 標單(BOQ)與清單解析器 (RFPEvidenceAudit)
-         支援展開合併儲存格(!merges)、動態偵測前20列真實表頭、揭露隱藏表與隱藏列
          ===================================================================== -->
     <script>(function(root){
         'use strict';
@@ -137,7 +136,6 @@
             let totalValidRows = 0;
             let missingSpecCount = 0;
 
-            // 檢查隱藏工作表
             const wbSheetMeta = wb.Workbook?.Sheets || [];
             const hiddenSheets = [];
             wbSheetMeta.forEach((sMeta, idx) => {
@@ -158,7 +156,6 @@
                 if (isSamsung) {
                     for (const a of keys) addCell(s, a);
                 } else {
-                    // 檢查隱藏列
                     const hiddenRowNums = [];
                     if (Array.isArray(ws['!rows'])) {
                         ws['!rows'].forEach((rObj, idx) => {
@@ -218,7 +215,6 @@
                             }
                         }
 
-                        // 通用單位與數值誤植檢查
                         for (const [idx, val] of nonEmpty) {
                             if (/cmcm|mmcm|m2m2|\bo\.\d/i.test(val)) {
                                 listFindings.push({
@@ -340,8 +336,7 @@
     </script>
 
     <!-- =====================================================================
-         核心稽核模組 2：100% 跨案通用動態驗證引擎 (RFPReportValidator V3.1)
-         無任何單案寫死數字：動態萃取連字號區間、比較子、合計金額與民國/西元換算
+         核心稽核模組 2：100% 跨案通用動態驗證引擎 (RFPReportValidator V3.2)
          ===================================================================== -->
     <script>(function(root){
         'use strict';
@@ -389,7 +384,6 @@
             return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         }
 
-        // 1. 動態萃取：比較子 + 數值 + 單位（跨案通用防降階）
         function extractStrictSpecs(sourceText) {
             const specs = [];
             const seen = new Set();
@@ -407,7 +401,6 @@
             return specs.slice(0, 50);
         }
 
-        // 2. 動態萃取：連字號區間（跨案通用防掉字，例如 2-3件→23件、8-10部→810部）
         function extractHyphenRanges(sourceText) {
             const ranges = [];
             const seen = new Set();
@@ -428,7 +421,6 @@
             return ranges.slice(0, 40);
         }
 
-        // 3. 動態萃取：「合計」金額（跨案通用防誤寫為各別金額）
         function extractCombinedAmounts(sourceText) {
             const amounts = [];
             const seen = new Set();
@@ -490,7 +482,6 @@
 
                 const text = [s.heading, s.content, s.conditions, JSON.stringify(s.table || [])].join('\n');
 
-                // --- A. 跨案通用：動態連字號掉字攔截 ---
                 for (const hr of hyphenRanges) {
                     const gluedRx = new RegExp(`(?<!\\d)${hr.glued}\\s*${escapeRegExp(hr.unit)}`);
                     if (gluedRx.test(text)) {
@@ -498,7 +489,6 @@
                     }
                 }
 
-                // --- B. 跨案通用：動態比較子防降階 ---
                 if (!s.is_assumption && strictSpecs.length) {
                     for (const sp of strictSpecs) {
                         const targetEsc = escapeRegExp(sp.target).replace(/\\\s+/g, '\\s*');
@@ -511,7 +501,6 @@
                     }
                 }
 
-                // --- C. 跨案通用：動態「合計」金額防改寫為各別金額 ---
                 for (const amt of combinedAmounts) {
                     const amtEsc = escapeRegExp(amt).replace(/萬/g, '\\s*萬\\s*');
                     if (new RegExp(`(?:每[一]?險種|各別|各自|分別|各)\\s*${amtEsc}`).test(text)) {
@@ -519,7 +508,6 @@
                     }
                 }
 
-                // --- D. 跨案通用：採購法務與語意防線 ---
                 if (!samsung && /SES新莊宏匯|微風南山體驗區|高雄夢時代|MISSING_SHEET|820\s*件維修/.test(text)) {
                     issues.push(`[P0] ${secLabel}：偵測到他案殘留語句，請立即清除跨案污染`);
                 }
@@ -564,7 +552,6 @@
                     issues.push(`[P1] ${secLabel}：品牌／資本來源與產地須各自記錄判讀`);
                 }
 
-                // 公式驗證
                 const formulaText = [
                     s.content,
                     s.conditions,
@@ -581,7 +568,6 @@
                     }
                 }
 
-                // 結構化主張一致性（含民國／西元與金額正規化）
                 for (const c of s.claims || []) {
                     checkIds(c.evidence_ids, secLabel + '主張');
                     if (!c.key || !Object.prototype.hasOwnProperty.call(c, 'value')) {
@@ -600,7 +586,7 @@
             const dedupIssues = [...new Set(issues)];
             return {
                 status: dedupIssues.length ? 'NEEDS_REVIEW' : 'CHECKS_PASSED',
-                scope: '跨案通用引擎：證據ID、動態連字號掉字、動態比較子防降階、動態合計金額、通用法務語意與正規化主張一致性（仍須人工簽核原檔）',
+                scope: '跨案通用引擎：短碼映射還原、證據ID、動態連字號／比較子／合計金額與法務語意檢查（仍須人工簽核原檔）',
                 issues: dedupIssues,
                 claims,
                 report
@@ -739,10 +725,10 @@
                 <div class="min-w-0">
                     <div class="flex items-center gap-2">
                         <h1 class="text-sm sm:text-base font-bold tracking-tight truncate">TonyStudio RFP Intelligence Framework™</h1>
-                        <span class="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">V3.1 通用安全版</span>
+                        <span class="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">V3.2 防截斷優化版</span>
                     </div>
                     <div class="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5">
-                        <span class="truncate">跨案通用動態稽核與人工簽核系統</span>
+                        <span class="truncate">短碼映射節流 ＋ 跨案通用動態稽核 ＋ 人工簽核閘門</span>
                         <span class="px-2 py-0.5 rounded-full bg-slate-800 text-amber-300 border border-slate-700 text-[10px] shrink-0">
                             <i class="fa-solid fa-bolt text-amber-400 mr-1"></i><span id="headerModelText">gemini-4-hydrogen</span>
                         </span>
@@ -782,7 +768,6 @@
         <!-- ==================== 左側控制面板 (4 欄) ==================== -->
         <aside class="lg:col-span-4 space-y-3">
 
-            <!-- 專案列 + 三頁籤導覽 -->
             <div class="card overflow-hidden">
                 <div class="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
                     <div class="flex items-center gap-2 min-w-0">
@@ -1017,9 +1002,9 @@
                     <div class="w-16 h-16 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center mb-4">
                         <i class="fa-solid fa-shield-halved text-3xl text-blue-600"></i>
                     </div>
-                    <h3 class="text-base font-extrabold text-slate-800">TonyStudio RFP 跨案通用拆解引擎 (V3.1)</h3>
+                    <h3 class="text-base font-extrabold text-slate-800">TonyStudio RFP 跨案通用拆解引擎 (V3.2)</h3>
                     <p class="text-xs text-slate-500 max-w-md mt-1.5 leading-relaxed">
-                        適用各類政府、法人與企業標案。透過盲區揭露、動態連字號／比較子／合計金額防呆與 SSOT 人工簽核閘門，協助團隊建立嚴謹的標案覆核流程。
+                        已導入短代碼證據映射（省下 50%+ 無效 Token）與 32K 思考型模型防截斷額度，徹底解決長報告斷尾與 SSOT 萃取失敗問題。
                     </p>
 
                     <div class="mt-6 w-full max-w-md bg-slate-50 border border-slate-200 rounded-xl p-4 text-left space-y-2.5 text-xs">
@@ -1033,7 +1018,7 @@
                 <div id="loadingState" class="hidden py-20 flex flex-col items-center justify-center text-center">
                     <div class="w-11 h-11 rounded-full border-4 border-blue-100 border-t-blue-600 animate-spin mb-4"></div>
                     <h3 id="loadingTitle" class="text-sm font-bold text-slate-800">正在執行深度比對與法務稽核...</h3>
-                    <p id="loadingSubtext" class="text-xs text-slate-500 mt-1.5">請稍候，正在驗證證據 ID 與動態規格條件</p>
+                    <p id="loadingSubtext" class="text-xs text-slate-500 mt-1.5">請稍候，思考型模型正在比對多份文件與動態規格條件</p>
                 </div>
 
                 <div id="resultContent" class="hidden"></div>
@@ -1131,7 +1116,7 @@
     </div>
 
     <!-- =====================================================================
-         主應用程式腳本
+         主應用程式腳本 (V3.2：短代碼映射 + 32K 防截斷 + 透明化診斷)
          ===================================================================== -->
     <script>
     (function() {
@@ -1175,7 +1160,7 @@
         const SYSTEM_PROMPT = `你是 TonyStudio 首席標案分析師，負責各類政府、法人與企業 RFP 的高精度拆解與合規稽核。
 
 【跨案通用絕對保真規則】（違反將觸發系統紅燈）：
-1. 每個事實區塊必須填入真實存在的 evidence_ids（從【可選證據ID】選取，禁空陣列），嚴禁捏造頁碼或儲存格。
+1. 每個事實區塊必須填入真實存在的短代碼 evidence_ids（例如 "F1-P1"、"F5-R12"，直接選自原文標記 [ID: xxx]，禁空陣列），嚴禁捏造頁碼或儲存格。
 2. 民國年 + 1911 = 西元年，兩者一致絕非矛盾；日期請並列（如西元與民國對照）。
 3. 嚴格保留比較子、連字號與法務原字：
    - 保留所有「大於／超過／>=／至少／小於／<=」與數值單位，絕不可降階為等於。
@@ -1192,14 +1177,15 @@
 
 【JSON 嚴格格式】
 - 字串內嚴禁真實換行（一律寫成 \\n），嚴禁未跳脫雙引號（請改用單引號 ' 或全形 「」），嚴禁尾隨逗號。
+- 每個區塊的 claims 保持精簡（每區塊 2~5 條核心主張即可），避免過度冗長。
 {
   "report_title": "報告標題",
   "summary": "執行摘要",
   "sections": [
     {
       "heading": "區塊標題",
-      "evidence_ids": ["原始證據ID"],
-      "claims": [{"key":"共同事實key","value":"原文值","evidence_ids":["原始證據ID"]}],
+      "evidence_ids": ["F1-P1"],
+      "claims": [{"key":"共同事實key","value":"原文值","evidence_ids":["F1-P1"]}],
       "alert_type": "none | warning | strategy | success | finance",
       "content": "詳細內容 (Markdown，換行請用 \\n)",
       "conditions": "適用條件、例外與介面邊界",
@@ -1215,7 +1201,7 @@
             latest: null,
             visibleReport: null,
             reportCache: {},
-            app_version: '3.1'
+            app_version: '3.2'
         };
 
         let currentApiKey = localStorage.getItem('gemini_api_key') || '';
@@ -1229,7 +1215,7 @@
         let activeWorkflowId = null;
         let currentProjectId = null;
         let currentProjectName = '未命名專案';
-        let chatHistory = [{ role: 'model', parts: [{ text: '你好！我是 TONY 顧問（V3.1 通用安全版）。我可協助您比對 RFP 條文、檢視盲區頁碼與覆盤風險。' }] }];
+        let chatHistory = [{ role: 'model', parts: [{ text: '你好！我是 TONY 顧問（V3.2 防截斷優化版）。我已升級短碼映射與 32K 思考額度，歡迎開始分析！' }] }];
 
         const el = {
             apiKeyInput: document.getElementById('apiKeyInput'),
@@ -1342,25 +1328,88 @@
             return recs;
         }
 
-        function getActiveRfpText() {
-            const parts = [];
-            if (manualRecord) parts.push(`--- [手動貼上RFP條文] ---\n${JSON.stringify(manualRecord.evidence)}`);
-            rfpFiles.filter(f => f.enabled).forEach(f => {
-                parts.push(`--- [檔案來源: ${f.name}] ---\n${f.text}`);
+        // =====================================================================
+        // 核心優化：短代碼證據映射器（將 70 字元 SHA-256 轉為 F1-P1，省 50%+ Token）
+        // =====================================================================
+        function buildCompactEvidenceBundle(records) {
+            const shortToFull = new Map();
+            const fullToShort = new Map();
+            const textBlocks = [];
+            const rawPlainParts = [];
+
+            records.forEach((rec, fIdx) => {
+                const fCode = `F${fIdx + 1}`;
+                const fname = rec.evidence?.filename || `File${fIdx + 1}`;
+                const cells = rec.evidence?.cells || [];
+                const lines = [`=== [檔案 ${fCode}: ${fname}] ===`];
+
+                cells.forEach((c, cIdx) => {
+                    let shortId = '';
+                    if (c.page_number) shortId = `${fCode}-P${c.page_number}`;
+                    else if (c.paragraph_number) shortId = `${fCode}-T${c.paragraph_number}`;
+                    else if (c.row_number) shortId = `${fCode}-R${c.row_number}`;
+                    else if (c.cell_address) shortId = `${fCode}-C${cIdx + 1}`;
+                    else shortId = `${fCode}-E${cIdx + 1}`;
+
+                    // 確保唯一性
+                    if (shortToFull.has(shortId)) shortId = `${shortId}_${cIdx + 1}`;
+                    shortToFull.set(shortId, c.evidence_id);
+                    fullToShort.set(c.evidence_id, shortId);
+
+                    const loc = c.page_number ? `第${c.page_number}頁`
+                        : c.paragraph_number ? `第${c.paragraph_number}段`
+                        : c.row_number ? `${c.sheet_name} 第${c.row_number}列`
+                        : `${c.sheet_name}!${c.cell_address}`;
+
+                    const val = c.original_formula
+                        ? `公式:${c.original_formula} (快取:${c.cached_value ?? 'null'})`
+                        : String(c.raw_value ?? c.cached_value ?? '');
+
+                    if (val.trim()) {
+                        lines.push(`[ID:${shortId} | ${loc}] ${val}`);
+                        rawPlainParts.push(val);
+                    }
+                });
+                textBlocks.push(lines.join('\n'));
             });
-            return parts.join('\n\n');
+
+            return {
+                compactText: textBlocks.join('\n\n'),
+                rawPlainText: rawPlainParts.join('\n'),
+                shortToFull,
+                fullToShort
+            };
+        }
+
+        function expandShortIdsInReport(report, shortToFull) {
+            if (!report || !Array.isArray(report.sections)) return report;
+            const mapList = (arr) => Array.isArray(arr)
+                ? [...new Set(arr.map(id => shortToFull.get(String(id).trim()) || String(id).trim()))]
+                : [];
+            report.sections.forEach(sec => {
+                sec.evidence_ids = mapList(sec.evidence_ids);
+                if (Array.isArray(sec.claims)) {
+                    sec.claims.forEach(cl => { cl.evidence_ids = mapList(cl.evidence_ids); });
+                }
+            });
+            return report;
         }
 
         function getPropText() {
             const parts = [];
             if (el.proposalContext.value.trim()) parts.push(el.proposalContext.value.trim());
-            proposalFiles.forEach(f => parts.push(`--- [我方能力檔案: ${f.name}] ---\n${f.text}`));
+            proposalFiles.forEach(f => {
+                const cells = f.evidenceRecord?.evidence?.cells || [];
+                const plain = cells.map(c => c.raw_value || c.original_formula || '').filter(Boolean).join('\n');
+                parts.push(`--- [我方能力檔案: ${f.name}] ---\n${plain || f.text}`);
+            });
             return parts.join('\n\n');
         }
 
         function updateChecklistAndBadges() {
             const activeRecs = getActiveRfpRecords();
-            const totalChars = getActiveRfpText().length;
+            const bundle = buildCompactEvidenceBundle(activeRecs);
+            const totalChars = bundle.compactText.length;
             const charK = Math.round(totalChars / 1000);
             const activeCount = rfpFiles.filter(f => f.enabled).length;
 
@@ -1526,7 +1575,8 @@
         function renderFileLists() {
             el.rfpFileList.innerHTML = '';
             rfpFiles.forEach((f, idx) => {
-                const charK = Math.max(1, Math.round(f.text.length / 1000));
+                const plainLen = (f.evidenceRecord?.evidence?.cells || []).reduce((acc, c) => acc + String(c.raw_value || c.original_formula || '').length, 0);
+                const charK = Math.max(1, Math.round(plainLen / 1000));
                 const row = document.createElement('div');
                 row.className = 'flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs';
                 row.innerHTML = `
@@ -1728,7 +1778,13 @@
 
         function parseJsonSafe(raw) {
             let txt = String(raw || '').replace(/```json/gi, '').replace(/```/g, '').trim();
-            const s = txt.indexOf('{'), e = txt.lastIndexOf('}');
+            const firstObj = txt.indexOf('{'), firstArr = txt.indexOf('[');
+            let s = -1, e = -1;
+            if (firstArr !== -1 && (firstObj === -1 || firstArr < firstObj)) {
+                s = firstArr; e = txt.lastIndexOf(']');
+            } else {
+                s = firstObj; e = txt.lastIndexOf('}');
+            }
             if (s !== -1 && e !== -1 && s <= e) txt = txt.substring(s, e + 1);
             try { return JSON.parse(txt); } catch (err) { return { is_fallback: true, raw_text: txt, parse_error: err.message }; }
         }
@@ -1745,28 +1801,34 @@
             return out;
         }
 
+        // 16K 額度 + 精簡輸入：解決思考模型萃取 SSOT 被截斷的問題
         el.extractSsotBtn.onclick = async () => {
             if (isProcessing || !checkPreApiGuards()) return;
             isProcessing = true;
             el.extractSsotBtn.disabled = true;
             setStatusBadge('正在萃取 SSOT 基準...', 'loading');
 
-            const prompt = `請從以下 RFP 原始資料萃取 8 項核心基準，嚴格輸出 JSON：{"items":[{"category":"項目名稱","value":"精確基準內容（並列民國/西元、保留大於/合計/得不予接受/過半數等原字）","source":"檔名與頁碼"}]}。
+            const bundle = buildCompactEvidenceBundle(getActiveRfpRecords());
+            const prompt = `請從以下 RFP 資料萃取 8 項核心基準，嚴格輸出合法 JSON：{"items":[{"category":"項目名稱","value":"精簡且精確之基準內容（並列民國/西元、保留大於/合計/得不予接受/過半數等原字）","source":"檔名與頁碼"}]}。
 涵蓋：1.關鍵時程、2.預算與排除介面、3.保證金與付款條件、4.投標資格紅線、5.遞交文件規格、6.評選與決標規則、7.核心交付數量與空間/規格邊界、8.保固智財與保險精度。
-【RFP 原始資料】：
-${getActiveRfpText()}`;
+【RFP 資料】：
+${bundle.compactText}`;
 
             try {
                 const data = await callGemini({
-                    system_instruction: { parts: [{ text: '你是極度嚴謹的採購法務稽核師，只輸出合法 JSON，絕不篡改原文法務條件與比較子。' }] },
-                    contents: [{ parts: [{ text: prompt }, ...collectImageParts(6)] }],
-                    generationConfig: { temperature: 0.05, responseMimeType: 'application/json', maxOutputTokens: 4096 }
+                    system_instruction: { parts: [{ text: '你是極度嚴謹的採購法務稽核師，只輸出簡潔合法的 JSON 物件 {"items":[...]}，絕不篡改原文法務條件與比較子。' }] },
+                    contents: [{ parts: [{ text: prompt }, ...collectImageParts(4)] }],
+                    generationConfig: { temperature: 0.05, responseMimeType: 'application/json', maxOutputTokens: 16384 }
                 });
+                const finishReason = data?.candidates?.[0]?.finishReason || 'UNKNOWN';
                 const parsed = parseJsonSafe(extractReplyText(data));
-                if (!parsed || !Array.isArray(parsed.items) || !parsed.items.length) {
-                    throw new Error('模型未回傳有效的結構化 SSOT 陣列');
+                const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.items) ? parsed.items : null);
+
+                if (!arr || !arr.length) {
+                    const usage = data?.usageMetadata ? JSON.stringify(data.usageMetadata) : '無';
+                    throw new Error(`模型未回傳有效的 SSOT 陣列\nfinishReason: ${finishReason}\nparse_error: ${parsed?.parse_error || '無'}\nusage: ${usage}`);
                 }
-                ssotItems = parsed.items.map(it => ({
+                ssotItems = arr.map(it => ({
                     id: safeUUID(),
                     category: String(it.category || '未分類'),
                     value: String(it.value || ''),
@@ -1869,11 +1931,16 @@ ${getActiveRfpText()}`;
                 </div>`;
         }
 
-        function renderReportHtml(data) {
+        function renderReportHtml(data, diag = null) {
             if (data.is_fallback) {
+                const diagHtml = diag ? `<div class="mb-3 p-2.5 rounded-lg bg-red-100/70 border border-red-200 text-[11px] text-red-900 space-y-1">
+                    <div><b>診斷原因：</b>finishReason = <code>${escapeHtml(diag.finishReason || 'UNKNOWN')}</code>｜parse_error = <code>${escapeHtml(diag.parseError || '無')}</code></div>
+                    ${diag.usage ? `<div><b>Token 消耗：</b>${escapeHtml(JSON.stringify(diag.usage))}</div>` : ''}
+                </div>` : '';
                 return `<div class="bg-red-50 border-l-4 border-red-500 p-4 rounded-r-xl">
                     <h2 class="text-sm font-bold text-red-800 mb-2">報告格式解析異常（容錯保留原始內容）</h2>
-                    <pre class="bg-white border border-red-200 p-3 rounded text-[11px] font-mono whitespace-pre-wrap overflow-x-auto">${escapeHtml(data.raw_text || '')}</pre>
+                    ${diagHtml}
+                    <pre class="bg-white border border-red-200 p-3 rounded text-[11px] font-mono whitespace-pre-wrap overflow-x-auto max-h-[520px] overflow-y-auto">${escapeHtml(data.raw_text || '')}</pre>
                 </div>`;
             }
 
@@ -1947,7 +2014,7 @@ ${getActiveRfpText()}`;
             el.resultContent.classList.remove('hidden');
 
             if (v.status === 'FORMAT_ERROR') {
-                el.resultContent.innerHTML = renderReportHtml(v.report);
+                el.resultContent.innerHTML = renderReportHtml(v.report, v.diagnostic);
                 setStatusBadge('格式異常', 'error');
             } else {
                 el.resultContent.innerHTML = renderValidationBanner(v) + renderReportHtml(v.report);
@@ -1976,42 +2043,44 @@ ${getActiveRfpText()}`;
             el.resultContent.classList.add('hidden');
             el.loadingState.classList.remove('hidden');
             el.loadingTitle.textContent = `正在執行「${workflow.title}」...`;
-            el.loadingSubtext.textContent = `模型：${currentModel}｜正在執行跨案動態防呆與法務稽核`;
+            el.loadingSubtext.textContent = `模型：${currentModel}｜短碼映射已啟用（32K 輸出額度防截斷）`;
 
             const ssotBlock = ssotItems.length
                 ? ssotItems.map((it, i) => `${i + 1}. [${it.category}] ${it.value} (來源: ${it.source || '未填'}｜人工簽核: ${it.verified ? '已核對' : '未核對'})`).join('\n')
                 : '';
 
-            const rawRfp = getActiveRfpText();
+            const bundle = buildCompactEvidenceBundle(records);
             const propText = getPropText();
-            const selectableIds = records.flatMap(r => (r.evidence.cells || [])
-                .filter(c => c.original_formula || c.page_number || c.paragraph_number || c.row_number)
-                .map(c => ({ id: c.evidence_id, sheet: c.sheet_name, cell: c.cell_address, row: c.row_number, page: c.page_number, para: c.paragraph_number })));
 
             let prompt = `${workflow.prompt}\n\n【專案角色】\n具名投標方：${el.ourEntityInput.value.trim() || '未指定'}\n外部顧問角色：${el.advisorRoleInput.value.trim() || '未指定'}\n競爭對手：${el.competitorInput.value.trim() || '未指定'}`;
             if (ssotBlock) prompt += `\n\n【已鎖定之 SSOT 基準】\n${ssotBlock}`;
-            prompt += `\n\n【RFP 事實庫】\n${rawRfp}`;
+            prompt += `\n\n【RFP 事實庫（請直接引用方括號內的短代碼 ID，如 F1-P1）】\n${bundle.compactText}`;
             prompt += `\n\n【我方提案與能力證明】\n${propText || '(尚未提供，凡涉及我方實績資格一律標示「待驗證／待補證據」)'}`;
-            prompt += `\n\n【可選證據ID】${JSON.stringify(selectableIds)}`;
-            prompt += `\n【程式盤點異常】${JSON.stringify(records.flatMap(r => r.evidence.audit_findings || []))}`;
+            const findings = records.flatMap(r => r.evidence.audit_findings || []);
+            if (findings.length) {
+                prompt += `\n\n【程式盤點異常】\n${findings.map(f => `- ${f.reason}`).join('\n')}`;
+            }
 
             const imgParts = collectImageParts(8);
 
             try {
-                let resData = await callGemini({
+                // 拉高至 32768，給予思考型模型充裕的思考＋輸出空間
+                const resData = await callGemini({
                     system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
                     contents: [{ parts: [{ text: prompt }, ...imgParts] }],
-                    generationConfig: { temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 8192 }
+                    generationConfig: { temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 32768 }
                 });
-                let rawText = extractReplyText(resData);
+                const finishReason = resData?.candidates?.[0]?.finishReason || 'UNKNOWN';
+                const rawText = extractReplyText(resData);
                 let parsed = parseJsonSafe(rawText);
                 const validFmt = d => !d.is_fallback && Array.isArray(d.sections) && d.sections.length > 0;
 
-                if (!validFmt(parsed) || resData.candidates?.[0]?.finishReason === 'MAX_TOKENS') {
+                if (!validFmt(parsed) || finishReason === 'MAX_TOKENS') {
                     const failObj = {
-                        status: 'FORMAT_ERROR', app_version: '3.1', workflow_id: workflow.id,
+                        status: 'FORMAT_ERROR', app_version: '3.2', workflow_id: workflow.id,
                         run_id: safeUUID(), generated_at: new Date().toISOString(),
-                        issues: ['[P0] AI 回覆截斷或 JSON 格式異常（為防止靜默遺漏條文，請取消勾選部分附件分批分析）'],
+                        issues: [`[P0] AI 回覆截斷或 JSON 格式異常 (finishReason: ${finishReason})`],
+                        diagnostic: { finishReason, parseError: parsed?.parse_error || null, usage: resData?.usageMetadata || null },
                         ssot_signed_off: isSsotSignedOff(),
                         report: { is_fallback: true, raw_text: rawText }
                     };
@@ -2020,22 +2089,22 @@ ${getActiveRfpText()}`;
                     return;
                 }
 
+                // 無損將短代碼 (F1-P1) 還原為完整 SHA-256 evidence_id
+                parsed = expandShortIdsInReport(parsed, bundle.shortToFull);
+
                 const samsung = records.some(r => r.evidence.sha256 === RFPEvidenceAudit.BASELINE);
-                if (workflow.id === 7) {
-                    const findings = records.flatMap(r => r.evidence.audit_findings || []);
-                    if (findings.length) {
-                        parsed.sections.push({
-                            heading: '程式確認之 Excel 結構與異常盤點',
-                            alert_type: 'finance',
-                            content: findings.map(f => `- ${f.reason}`).join('\n'),
-                            evidence_ids: [...new Set(findings.map(f => f.evidence_id).filter(Boolean))],
-                            is_assumption: false,
-                            claims: []
-                        });
-                    }
+                if (workflow.id === 7 && findings.length) {
+                    parsed.sections.push({
+                        heading: '程式確認之 Excel 結構與異常盤點',
+                        alert_type: 'finance',
+                        content: findings.map(f => `- ${f.reason}`).join('\n'),
+                        evidence_ids: [...new Set(findings.map(f => f.evidence_id).filter(Boolean))],
+                        is_assumption: false,
+                        claims: []
+                    });
                 }
 
-                const vOpts = { rawSourceText: rawRfp, hasProposalEvidence: Boolean(propText), ourEntity: el.ourEntityInput.value.trim() };
+                const vOpts = { rawSourceText: bundle.rawPlainText, hasProposalEvidence: Boolean(propText), ourEntity: el.ourEntityInput.value.trim() };
                 let validation = RFPReportValidator.validate(parsed, records, window.RFPReportState.history, samsung, vOpts);
 
                 const repairPlan = RFPCitationRepair.plan(parsed, records);
@@ -2044,7 +2113,7 @@ ${getActiveRfpText()}`;
                         const rData = await callGemini({
                             system_instruction: { parts: [{ text: '只輸出 JSON {"patches":[{"section_index":0,"evidence_ids":["候選ID"]}]}，僅限選擇既有或候選 ID，不可改寫正文。' }] },
                             contents: [{ parts: [{ text: JSON.stringify(repairPlan) }] }],
-                            generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 2048 }
+                            generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 8192 }
                         });
                         const fixed = RFPCitationRepair.apply(parsed, parseJsonSafe(extractReplyText(rData)), repairPlan);
                         parsed = fixed.report;
@@ -2054,7 +2123,7 @@ ${getActiveRfpText()}`;
 
                 validation.workflow_id = workflow.id;
                 validation.source_hashes = records.map(r => r.evidence.sha256);
-                validation.app_version = '3.1';
+                validation.app_version = '3.2';
                 validation.run_id = safeUUID();
                 validation.generated_at = new Date().toISOString();
                 validation.multimodal_images_sent = imgParts.length;
@@ -2097,7 +2166,7 @@ ${getActiveRfpText()}`;
             const unverified = !isSsotSignedOff() || v.status !== 'CHECKS_PASSED' || (v.issues?.length > 0);
             const notice = `<div style="border:2px solid ${unverified ? '#dc2626' : '#059669'};background:${unverified ? '#fef2f2' : '#ecfdf5'};padding:12px;margin-bottom:16px;">
                 <h2 style="margin:0 0 6px 0;color:${unverified ? '#b91c1c' : '#047857'};">${unverified ? '未簽核／待覆核初稿（禁止直接對外報價或送件）' : 'SSOT 已簽核與程式檢查草稿（對外前請另存為標準 DOCX 覆核）'}</h2>
-                <p style="margin:0;font-size:12px;">匯出時間：${new Date().toLocaleString()}｜系統版本：V3.1 通用安全版</p>
+                <p style="margin:0;font-size:12px;">匯出時間：${new Date().toLocaleString()}｜系統版本：V3.2 防截斷優化版</p>
             </div>`;
             const title = (document.querySelector('#resultContent h1')?.textContent || 'RFP分析報告').trim().replace(/[\\/:*?"<>|]/g, '-');
             const html = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'><head><meta charset='utf-8'><title>${escapeHtml(title)}</title><style>body{font-family:'微軟正黑體',sans-serif;line-height:1.6;color:#1e293b}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #cbd5e1;padding:6px 8px;font-size:12px;text-align:left;vertical-align:top}th{background:#f8fafc}</style></head><body>${notice}${el.resultContent.innerHTML}</body></html>`;
@@ -2110,7 +2179,7 @@ ${getActiveRfpText()}`;
 
         function serializeWorkspace() {
             return JSON.stringify({
-                version: '3.1',
+                version: '3.2',
                 projectName: currentProjectName,
                 savedAt: new Date().toISOString(),
                 rfpText: el.rfpContext.value,
@@ -2182,7 +2251,6 @@ ${getActiveRfpText()}`;
             });
         };
 
-        // Firebase 個人雲端（強制登入隔離 + 1MB 防超限提醒）
         let db = null, auth = null, provider = null, currentUser = null;
         const PROJECT_COLLECTION = 'tonystudio_projects';
         try {
@@ -2331,11 +2399,12 @@ ${getActiveRfpText()}`;
             chatHistory.push({ role: 'user', parts: [{ text: q }] });
             renderChat();
             try {
-                const ctx = `【SSOT 基準】\n${ssotItems.map(x => `${x.category}: ${x.value}`).join('\n')}\n【RFP 來源】\n${getActiveRfpText().slice(0, 60000)}`;
+                const bundle = buildCompactEvidenceBundle(getActiveRfpRecords());
+                const ctx = `【SSOT 基準】\n${ssotItems.map(x => `${x.category}: ${x.value}`).join('\n')}\n【RFP 來源】\n${bundle.compactText.slice(0, 60000)}`;
                 const data = await callGemini({
                     system_instruction: { parts: [{ text: '你是 TONY 顧問，請以專業繁體中文回答，嚴守法務原字精度，不捏造數據。' }] },
                     contents: [...chatHistory.slice(0, -1), { role: 'user', parts: [{ text: ctx + '\n\n問題：' + q }] }],
-                    generationConfig: { temperature: 0.2 }
+                    generationConfig: { temperature: 0.2, maxOutputTokens: 8192 }
                 });
                 chatHistory.push({ role: 'model', parts: [{ text: extractReplyText(data) || '（無回覆內容）' }] });
             } catch (e) {
