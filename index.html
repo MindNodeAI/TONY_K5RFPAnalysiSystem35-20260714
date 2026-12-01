@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>TonyStudio RFP Intelligence Framework™ V3.2</title>
+    <title>TonyStudio RFP Intelligence Framework™ V3.3</title>
 
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -725,12 +725,12 @@
                 <div class="min-w-0">
                     <div class="flex items-center gap-2">
                         <h1 class="text-sm sm:text-base font-bold tracking-tight truncate">TonyStudio RFP Intelligence Framework™</h1>
-                        <span class="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">V3.2 防截斷優化版</span>
+                        <span class="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">V3.3 雙模型省錢版</span>
                     </div>
                     <div class="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5">
-                        <span class="truncate">短碼映射節流 ＋ 跨案通用動態稽核 ＋ 人工簽核閘門</span>
+                        <span class="truncate">雙模型切換 ＋ 智慧思考分級 ＋ 即時台幣費用監控</span>
                         <span class="px-2 py-0.5 rounded-full bg-slate-800 text-amber-300 border border-slate-700 text-[10px] shrink-0">
-                            <i class="fa-solid fa-bolt text-amber-400 mr-1"></i><span id="headerModelText">gemini-4-hydrogen</span>
+                            <i class="fa-solid fa-bolt text-amber-400 mr-1"></i><span id="headerModelText">gemini-3.8-flash</span>
                         </span>
                     </div>
                 </div>
@@ -824,8 +824,21 @@
                     <div class="flex items-center gap-2">
                         <label for="modelSelect" class="text-[11px] text-slate-400 shrink-0">推論模型：</label>
                         <select id="modelSelect" class="flex-grow bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-100 outline-none">
-                            <option value="gemini-4-hydrogen" selected>gemini-4-hydrogen</option>
+                            <option value="gemini-3.8-flash">gemini-3.8-flash（省錢首選｜2026/12/31 前半價）</option>
+                            <option value="gemini-4-hydrogen">gemini-4-hydrogen（深度推理｜複雜分析專用）</option>
                         </select>
+                    </div>
+                    <div id="thinkingLevelRow" class="flex items-center gap-2">
+                        <label for="thinkingLevelSelect" class="text-[11px] text-slate-400 shrink-0">思考層級：</label>
+                        <select id="thinkingLevelSelect" class="flex-grow bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-100 outline-none disabled:opacity-50">
+                            <option value="AUTO" selected>自動分級（推薦省錢：輕量LOW／一般MED／稽核HIGH）</option>
+                            <option value="LOW">LOW（極速最省 Token）</option>
+                            <option value="MEDIUM">MEDIUM（均衡推理）</option>
+                            <option value="HIGH">HIGH（深度推理，思考費較高）</option>
+                        </select>
+                    </div>
+                    <div id="modelPricingHint" class="text-[10px] text-slate-400 leading-snug">
+                        目前單價（估）：輸入 $0.75 / 1M｜輸出(含思考) $3.75 / 1M（2027/01/01 起調整與 4-hydrogen 同價）。
                     </div>
                     <label class="flex items-start gap-2 text-[11px] text-amber-200 bg-amber-950/50 border border-amber-800/60 rounded-lg p-2 cursor-pointer select-none">
                         <input type="checkbox" id="zdrConfirmCheck" class="mt-0.5 rounded border-amber-600 text-amber-500">
@@ -996,15 +1009,29 @@
                 </div>
             </div>
 
+            <!-- 即時 Token 與台幣費用監控條 -->
+            <div class="bg-slate-900 text-slate-200 px-4 py-2 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span class="font-semibold text-amber-300 flex items-center gap-1">
+                        <i class="fa-solid fa-coins"></i> 費用監控
+                    </span>
+                    <span id="tokenMonitorLast" class="text-slate-300">本次：尚無呼叫紀錄</span>
+                </div>
+                <div class="flex items-center gap-2.5">
+                    <span id="tokenMonitorTotal" class="font-semibold text-emerald-300">本工作階段累計：0 Tokens (約 NT$ 0.00)</span>
+                    <button id="resetCostBtn" type="button" class="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors" title="歸零累計統計">歸零</button>
+                </div>
+            </div>
+
             <div class="p-5 sm:p-6 flex-grow relative bg-white" id="resultContainer">
 
                 <div id="emptyState" class="py-12 px-4 flex flex-col items-center justify-center text-center">
                     <div class="w-16 h-16 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center mb-4">
                         <i class="fa-solid fa-shield-halved text-3xl text-blue-600"></i>
                     </div>
-                    <h3 class="text-base font-extrabold text-slate-800">TonyStudio RFP 跨案通用拆解引擎 (V3.2)</h3>
+                    <h3 class="text-base font-extrabold text-slate-800">TonyStudio RFP 跨案通用拆解引擎 (V3.3)</h3>
                     <p class="text-xs text-slate-500 max-w-md mt-1.5 leading-relaxed">
-                        已導入短代碼證據映射（省下 50%+ 無效 Token）與 32K 思考型模型防截斷額度，徹底解決長報告斷尾與 SSOT 萃取失敗問題。
+                        支援 <b>gemini-3.8-flash / gemini-4-hydrogen 雙模型切換</b>、智慧思考層級分級與即時台幣費用監控，兼顧億級標案精度與 API 成本控管。
                     </p>
 
                     <div class="mt-6 w-full max-w-md bg-slate-50 border border-slate-200 rounded-xl p-4 text-left space-y-2.5 text-xs">
@@ -1101,7 +1128,7 @@
                 <div class="w-6 h-6 rounded-full bg-blue-600 flex items-center justify-center font-bold text-xs">T</div>
                 <div class="leading-tight">
                     <div class="text-xs font-bold">TONY 顧問</div>
-                    <div id="chatModelText" class="text-[9px] text-slate-300">gemini-4-hydrogen</div>
+                    <div id="chatModelText" class="text-[9px] text-slate-300">gemini-3.8-flash</div>
                 </div>
             </div>
             <i id="chatChevron" class="fa-solid fa-chevron-up text-xs text-slate-300"></i>
@@ -1201,11 +1228,18 @@
             latest: null,
             visibleReport: null,
             reportCache: {},
-            app_version: '3.2'
+            app_version: '3.3'
         };
 
         let currentApiKey = localStorage.getItem('gemini_api_key') || '';
-        let currentModel = 'gemini-4-hydrogen';
+        let currentModel = localStorage.getItem('gemini_model') || 'gemini-3.8-flash';
+        if (!['gemini-3.8-flash', 'gemini-4-hydrogen'].includes(currentModel)) currentModel = 'gemini-3.8-flash';
+        let currentThinkingLevel = localStorage.getItem('gemini_thinking_level') || 'AUTO';
+        if (!['AUTO', 'LOW', 'MEDIUM', 'HIGH'].includes(currentThinkingLevel)) currentThinkingLevel = 'AUTO';
+
+        const USD_TO_TWD = 32.5;
+        let sessionCostStats = { prompt: 0, thoughts: 0, output: 0, usd: 0, calls: 0 };
+
         let rfpFiles = [];
         let proposalFiles = [];
         let manualRecord = null;
@@ -1215,7 +1249,7 @@
         let activeWorkflowId = null;
         let currentProjectId = null;
         let currentProjectName = '未命名專案';
-        let chatHistory = [{ role: 'model', parts: [{ text: '你好！我是 TONY 顧問（V3.2 防截斷優化版）。我已升級短碼映射與 32K 思考額度，歡迎開始分析！' }] }];
+        let chatHistory = [{ role: 'model', parts: [{ text: '你好！我是 TONY 顧問（V3.3 雙模型省錢版）。已啟用智慧思考分級與即時台幣費用監控，歡迎開始分析！' }] }];
 
         const el = {
             apiKeyInput: document.getElementById('apiKeyInput'),
@@ -1223,6 +1257,11 @@
             toggleKeyBtn: document.getElementById('toggleKeyBtn'),
             keyStatusPill: document.getElementById('keyStatusPill'),
             modelSelect: document.getElementById('modelSelect'),
+            thinkingLevelSelect: document.getElementById('thinkingLevelSelect'),
+            modelPricingHint: document.getElementById('modelPricingHint'),
+            tokenMonitorLast: document.getElementById('tokenMonitorLast'),
+            tokenMonitorTotal: document.getElementById('tokenMonitorTotal'),
+            resetCostBtn: document.getElementById('resetCostBtn'),
             zdrConfirmCheck: document.getElementById('zdrConfirmCheck'),
             fileUpload: document.getElementById('fileUpload'),
             rfpFileList: document.getElementById('rfpFileList'),
@@ -1743,10 +1782,76 @@
             syncKeyUI();
             showDialog('API Key 已儲存於本機瀏覽器。', 'info');
         };
+
+        function syncModelAndThinkingUI() {
+            el.modelSelect.value = currentModel;
+            el.thinkingLevelSelect.value = currentThinkingLevel;
+            const isHydrogen = currentModel === 'gemini-4-hydrogen';
+            el.thinkingLevelSelect.disabled = !isHydrogen;
+            document.getElementById('headerModelText').textContent = isHydrogen
+                ? `${currentModel} (${currentThinkingLevel})`
+                : currentModel;
+            document.getElementById('chatModelText').textContent = currentModel;
+            el.modelPricingHint.textContent = isHydrogen
+                ? '目前單價（估）：輸入 $1.50 / 1M｜輸出(含思考) $7.50 / 1M（已啟用 thinkingLevel 分級省錢）。'
+                : '目前單價（估）：輸入 $0.75 / 1M｜輸出(含思考) $3.75 / 1M（2026/12/31 前半價；2027/01/01 起同價）。';
+        }
+        syncModelAndThinkingUI();
+
         el.modelSelect.onchange = () => {
             currentModel = el.modelSelect.value;
-            document.getElementById('headerModelText').textContent = currentModel;
-            document.getElementById('chatModelText').textContent = currentModel;
+            localStorage.setItem('gemini_model', currentModel);
+            syncModelAndThinkingUI();
+        };
+        el.thinkingLevelSelect.onchange = () => {
+            currentThinkingLevel = el.thinkingLevelSelect.value;
+            localStorage.setItem('gemini_thinking_level', currentThinkingLevel);
+            syncModelAndThinkingUI();
+        };
+
+        function resolveThinkingLevel(taskType) {
+            if (currentModel !== 'gemini-4-hydrogen') return null;
+            if (currentThinkingLevel !== 'AUTO') return currentThinkingLevel;
+            if (taskType === 'ssot' || taskType === 'chat' || taskType === 'repair') return 'LOW';
+            if (['workflow_6', 'workflow_7', 'workflow_10', 'workflow_11'].includes(taskType)) return 'HIGH';
+            return 'MEDIUM';
+        }
+
+        function getModelRates(model) {
+            // 2026/12/31 前 gemini-3.8-flash 享半價優惠，2027/01/01 起與 gemini-4-hydrogen 同價
+            const isPromoPeriod = new Date() < new Date('2027-01-01T00:00:00+08:00');
+            if (model === 'gemini-3.8-flash' && isPromoPeriod) {
+                return { inputPerM: 0.75, outputPerM: 3.75 };
+            }
+            return { inputPerM: 1.50, outputPerM: 7.50 };
+        }
+
+        function recordTokenUsage(usage, model, levelUsed) {
+            if (!usage) return;
+            const prompt = Number(usage.promptTokenCount || 0);
+            const thoughts = Number(usage.thoughtsTokenCount || 0);
+            const output = Number(usage.candidatesTokenCount || 0);
+            const rates = getModelRates(model);
+            const usd = (prompt / 1e6) * rates.inputPerM + ((output + thoughts) / 1e6) * rates.outputPerM;
+            const twd = usd * USD_TO_TWD;
+
+            sessionCostStats.prompt += prompt;
+            sessionCostStats.thoughts += thoughts;
+            sessionCostStats.output += output;
+            sessionCostStats.usd += usd;
+            sessionCostStats.calls += 1;
+
+            const levelTag = levelUsed ? ` [${levelUsed}]` : '';
+            el.tokenMonitorLast.textContent = `本次${levelTag}：輸入 ${prompt.toLocaleString()}｜思考 ${thoughts.toLocaleString()}｜輸出 ${output.toLocaleString()}（約 NT$ ${twd.toFixed(2)}）`;
+            const totalTokens = sessionCostStats.prompt + sessionCostStats.thoughts + sessionCostStats.output;
+            const totalTwd = sessionCostStats.usd * USD_TO_TWD;
+            el.tokenMonitorTotal.textContent = `累計(${sessionCostStats.calls}次)：${totalTokens.toLocaleString()} Tokens (約 NT$ ${totalTwd.toFixed(2)})`;
+        }
+
+        el.resetCostBtn.onclick = () => {
+            sessionCostStats = { prompt: 0, thoughts: 0, output: 0, usd: 0, calls: 0 };
+            el.tokenMonitorLast.textContent = '本次：尚無呼叫紀錄';
+            el.tokenMonitorTotal.textContent = '本工作階段累計：0 Tokens (約 NT$ 0.00)';
         };
 
         function checkPreApiGuards() {
@@ -1754,6 +1859,33 @@
             if (!el.zdrConfirmCheck.checked) { showDialog('請先勾選「機密與零留存確認」開關後，方可呼叫 AI 分析。', 'error'); return false; }
             if (!getActiveRfpRecords().length) { showDialog('請先上傳至少一份 RFP 檔案或貼上條文。', 'error'); return false; }
             return true;
+        }
+
+        async function callGemini(payload, taskType = 'general') {
+            const levelUsed = resolveThinkingLevel(taskType);
+            const reqPayload = {
+                ...payload,
+                generationConfig: { ...(payload.generationConfig || {}) }
+            };
+            // 僅於 gemini-4-hydrogen 套用 thinkingConfig.thinkingLevel（不使用 thinkingBudget / MINIMAL）
+            if (currentModel === 'gemini-4-hydrogen' && levelUsed) {
+                reqPayload.generationConfig.thinkingConfig = { thinkingLevel: levelUsed };
+            }
+
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(currentModel)}:generateContent?key=${encodeURIComponent(currentApiKey)}`;
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(reqPayload)
+            });
+            if (!res.ok) {
+                let msg = res.statusText;
+                try { const j = await res.json(); if (j?.error?.message) msg = j.error.message; } catch (_) {}
+                throw new Error(`API 錯誤 (${res.status})：${msg}`);
+            }
+            const data = await res.json();
+            recordTokenUsage(data?.usageMetadata, currentModel, levelUsed);
+            return data;
         }
 
         async function callGemini(payload) {
@@ -1819,7 +1951,7 @@ ${bundle.compactText}`;
                     system_instruction: { parts: [{ text: '你是極度嚴謹的採購法務稽核師，只輸出簡潔合法的 JSON 物件 {"items":[...]}，絕不篡改原文法務條件與比較子。' }] },
                     contents: [{ parts: [{ text: prompt }, ...collectImageParts(4)] }],
                     generationConfig: { temperature: 0.05, responseMimeType: 'application/json', maxOutputTokens: 16384 }
-                });
+                }, 'ssot');
                 const finishReason = data?.candidates?.[0]?.finishReason || 'UNKNOWN';
                 const parsed = parseJsonSafe(extractReplyText(data));
                 const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.items) ? parsed.items : null);
@@ -2043,8 +2175,8 @@ ${bundle.compactText}`;
             el.resultContent.classList.add('hidden');
             el.loadingState.classList.remove('hidden');
             el.loadingTitle.textContent = `正在執行「${workflow.title}」...`;
-            el.loadingSubtext.textContent = `模型：${currentModel}｜短碼映射已啟用（32K 輸出額度防截斷）`;
-
+            const wfLevel = resolveThinkingLevel(`workflow_${workflow.id}`);
+            el.loadingSubtext.textContent = `模型：${currentModel}${wfLevel ? `（思考層級：${wfLevel}）` : ''}｜短碼映射已啟用（32K 防截斷）`;
             const ssotBlock = ssotItems.length
                 ? ssotItems.map((it, i) => `${i + 1}. [${it.category}] ${it.value} (來源: ${it.source || '未填'}｜人工簽核: ${it.verified ? '已核對' : '未核對'})`).join('\n')
                 : '';
@@ -2069,7 +2201,7 @@ ${bundle.compactText}`;
                     system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
                     contents: [{ parts: [{ text: prompt }, ...imgParts] }],
                     generationConfig: { temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 32768 }
-                });
+                }, `workflow_${workflow.id}`);
                 const finishReason = resData?.candidates?.[0]?.finishReason || 'UNKNOWN';
                 const rawText = extractReplyText(resData);
                 let parsed = parseJsonSafe(rawText);
@@ -2077,7 +2209,7 @@ ${bundle.compactText}`;
 
                 if (!validFmt(parsed) || finishReason === 'MAX_TOKENS') {
                     const failObj = {
-                        status: 'FORMAT_ERROR', app_version: '3.2', workflow_id: workflow.id,
+                        status: 'FORMAT_ERROR', app_version: '3.3', workflow_id: workflow.id,
                         run_id: safeUUID(), generated_at: new Date().toISOString(),
                         issues: [`[P0] AI 回覆截斷或 JSON 格式異常 (finishReason: ${finishReason})`],
                         diagnostic: { finishReason, parseError: parsed?.parse_error || null, usage: resData?.usageMetadata || null },
@@ -2114,7 +2246,7 @@ ${bundle.compactText}`;
                             system_instruction: { parts: [{ text: '只輸出 JSON {"patches":[{"section_index":0,"evidence_ids":["候選ID"]}]}，僅限選擇既有或候選 ID，不可改寫正文。' }] },
                             contents: [{ parts: [{ text: JSON.stringify(repairPlan) }] }],
                             generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 8192 }
-                        });
+                        }, 'repair');
                         const fixed = RFPCitationRepair.apply(parsed, parseJsonSafe(extractReplyText(rData)), repairPlan);
                         parsed = fixed.report;
                         validation = RFPReportValidator.validate(parsed, records, window.RFPReportState.history, samsung, vOpts);
@@ -2123,7 +2255,7 @@ ${bundle.compactText}`;
 
                 validation.workflow_id = workflow.id;
                 validation.source_hashes = records.map(r => r.evidence.sha256);
-                validation.app_version = '3.2';
+                validation.app_version = '3.3';
                 validation.run_id = safeUUID();
                 validation.generated_at = new Date().toISOString();
                 validation.multimodal_images_sent = imgParts.length;
@@ -2166,7 +2298,7 @@ ${bundle.compactText}`;
             const unverified = !isSsotSignedOff() || v.status !== 'CHECKS_PASSED' || (v.issues?.length > 0);
             const notice = `<div style="border:2px solid ${unverified ? '#dc2626' : '#059669'};background:${unverified ? '#fef2f2' : '#ecfdf5'};padding:12px;margin-bottom:16px;">
                 <h2 style="margin:0 0 6px 0;color:${unverified ? '#b91c1c' : '#047857'};">${unverified ? '未簽核／待覆核初稿（禁止直接對外報價或送件）' : 'SSOT 已簽核與程式檢查草稿（對外前請另存為標準 DOCX 覆核）'}</h2>
-                <p style="margin:0;font-size:12px;">匯出時間：${new Date().toLocaleString()}｜系統版本：V3.2 防截斷優化版</p>
+                <p style="margin:0;font-size:12px;">匯出時間：${new Date().toLocaleString()}｜系統版本：V3.3 雙模型省錢版</p>
             </div>`;
             const title = (document.querySelector('#resultContent h1')?.textContent || 'RFP分析報告').trim().replace(/[\\/:*?"<>|]/g, '-');
             const html = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'><head><meta charset='utf-8'><title>${escapeHtml(title)}</title><style>body{font-family:'微軟正黑體',sans-serif;line-height:1.6;color:#1e293b}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #cbd5e1;padding:6px 8px;font-size:12px;text-align:left;vertical-align:top}th{background:#f8fafc}</style></head><body>${notice}${el.resultContent.innerHTML}</body></html>`;
@@ -2179,7 +2311,7 @@ ${bundle.compactText}`;
 
         function serializeWorkspace() {
             return JSON.stringify({
-                version: '3.2',
+                version: '3.3',
                 projectName: currentProjectName,
                 savedAt: new Date().toISOString(),
                 rfpText: el.rfpContext.value,
@@ -2405,7 +2537,7 @@ ${bundle.compactText}`;
                     system_instruction: { parts: [{ text: '你是 TONY 顧問，請以專業繁體中文回答，嚴守法務原字精度，不捏造數據。' }] },
                     contents: [...chatHistory.slice(0, -1), { role: 'user', parts: [{ text: ctx + '\n\n問題：' + q }] }],
                     generationConfig: { temperature: 0.2, maxOutputTokens: 8192 }
-                });
+                }, 'chat');
                 chatHistory.push({ role: 'model', parts: [{ text: extractReplyText(data) || '（無回覆內容）' }] });
             } catch (e) {
                 chatHistory.push({ role: 'model', parts: [{ text: `⚠️ 錯誤：${e.message}` }] });
